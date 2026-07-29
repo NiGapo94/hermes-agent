@@ -3004,16 +3004,18 @@ class CLICommandsMixin:
             _cprint(f"  Invalid goal: {exc}")
             return
 
-        _cprint(f"  ⊙ Goal set ({state.max_turns}-turn budget): {state.goal}")
+        from hermes_cli.goals import goal_turn_budget_label
+        _cprint(f"  ⊙ Goal set ({goal_turn_budget_label(state.max_turns)} budget): {state.goal}")
         if state.has_contract():
             _cprint(f"  {_DIM}Completion contract:{_RST}")
             for line in state.contract.render_block().splitlines():
                 _cprint(f"    {line}")
+        limit_clause = ", or the budget is exhausted" if state.max_turns is not None else ""
         _cprint(
             f"  {_DIM}After each turn, a judge model checks if the goal is done"
             f"{' against the contract above' if state.has_contract() else ''}. "
-            f"Hermes keeps working until it is, you pause/clear it, or the budget is "
-            f"exhausted. Use /goal status, /goal show, /goal pause, /goal resume, /goal clear.{_RST}"
+            f"Hermes keeps working until it is, you pause/clear it{limit_clause}. "
+            f"Use /goal status, /goal show, /goal pause, /goal resume, /goal clear.{_RST}"
         )
         # Kick the loop off immediately so the user doesn't have to send a
         # separate message after setting the goal.
@@ -3048,7 +3050,8 @@ class CLICommandsMixin:
             _cprint(f"  Invalid goal: {exc}")
             return
 
-        _cprint(f"  ⊙ Goal set ({state.max_turns}-turn budget): {state.goal}")
+        from hermes_cli.goals import goal_turn_budget_label
+        _cprint(f"  ⊙ Goal set ({goal_turn_budget_label(state.max_turns)} budget): {state.goal}")
         if state.has_contract():
             _cprint(f"  {_DIM}Drafted completion contract:{_RST}")
             for line in state.contract.render_block().splitlines():

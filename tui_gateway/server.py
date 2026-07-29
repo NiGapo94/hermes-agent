@@ -11819,7 +11819,7 @@ def _plan_goal_compression_recovery(
             session.pop(_GOAL_COMPRESSION_RECOVERY_ATTEMPTS, None)
         return None, None
 
-    from hermes_cli.goals import GoalManager
+    from hermes_cli.goals import GoalManager, parse_goal_max_turns
 
     sid_key = str(session.get("session_key") or "")
     if not sid_key:
@@ -11827,7 +11827,7 @@ def _plan_goal_compression_recovery(
 
     try:
         goals_cfg = _load_cfg().get("goals") or {}
-        goal_max_turns = int(goals_cfg.get("max_turns", 20) or 20)
+        goal_max_turns = parse_goal_max_turns(goals_cfg.get("max_turns", 20))
     except Exception:
         goal_max_turns = 20
 
@@ -12579,13 +12579,13 @@ def _run_prompt_submit(
                 result, status, raw
             ):
                 try:
-                    from hermes_cli.goals import GoalManager
+                    from hermes_cli.goals import GoalManager, parse_goal_max_turns
 
                     sid_key = session.get("session_key") or ""
                     if sid_key:
                         try:
                             goals_cfg = _load_cfg().get("goals") or {}
-                            goal_max_turns = int(goals_cfg.get("max_turns", 20) or 20)
+                            goal_max_turns = parse_goal_max_turns(goals_cfg.get("max_turns", 20))
                         except Exception:
                             goal_max_turns = 20
                         goal_mgr = GoalManager(

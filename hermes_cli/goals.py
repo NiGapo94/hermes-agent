@@ -50,6 +50,41 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────────────────────────────
 
 DEFAULT_MAX_TURNS = 20
+# ``max_turns`` is normally a positive integer. The explicit string value
+# ``unlimited`` is accepted in config.yaml and is persisted as JSON ``null``
+# in a GoalState. Do not treat 0/false/missing values as unlimited: older
+# configurations used those values as a request for the safe default.
+_UNLIMITED_TURN_BUDGET_VALUES = frozenset({"unlimited", "infinite", "inf", "none", "∞"})
+
+
+def parse_goal_max_turns(value: Any, *, default: int = DEFAULT_MAX_TURNS) -> Optional[int]:
+    """Parse ``goals.max_turns`` while preserving legacy safe defaults.
+
+    ``unlimited`` (and a small set of unambiguous aliases) means no numeric
+    turn ceiling. Invalid, absent, zero, and negative values retain ``default``
+    rather than accidentally creating an unbounded loop.
+    """
+    if isinstance(value, str) and value.strip().lower() in _UNLIMITED_TURN_BUDGET_VALUES:
+        return None
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def goal_turn_budget_label(max_turns: Optional[int]) -> str:
+    """Human-readable goal budget label for CLI and gateway status text."""
+    return "unlimited" if max_turns is None else f"{max_turns}-turn"
+
+
+def goal_turn_progress_label(turns_used: int, max_turns: Optional[int]) -> str:
+    """Human-readable goal progress without inventing a numeric ceiling."""
+    return f"{turns_used}/∞ turns" if max_turns is None else f"{turns_used}/{max_turns} turns"
+
+
 DEFAULT_JUDGE_TIMEOUT = 30.0
 # Judge output budget. The freeform judge returns a one-line JSON verdict, but
 # reasoning models (deepseek-v4, qwq, etc.) burn tokens on hidden reasoning
@@ -550,7 +585,8 @@ class GoalState:
     goal: str
     status: str = "active"          # active | paused | done | cleared
     turns_used: int = 0
-    max_turns: int = DEFAULT_MAX_TURNS
+    # ``None`` is an explicitly unlimited budget, serialized as JSON null.
+    max_turns: Optional[int] = DEFAULT_MAX_TURNS
     created_at: float = 0.0
     last_turn_at: float = 0.0
     last_verdict: Optional[str] = None        # "done" | "continue" | "skipped"
@@ -612,11 +648,18 @@ class GoalState:
         subgoals: List[str] = []
         if isinstance(raw_subgoals, list):
             subgoals = [str(s).strip() for s in raw_subgoals if str(s).strip()]
+        if "max_turns" not in data:
+            # Legacy state without the field keeps the historic default.
+            stored_max_turns: Optional[int] = DEFAULT_MAX_TURNS
+        elif data.get("max_turns") is None:
+            stored_max_turns = None
+        else:
+            stored_max_turns = parse_goal_max_turns(data.get("max_turns"))
         return cls(
             goal=data.get("goal", ""),
             status=data.get("status", "active"),
             turns_used=int(data.get("turns_used", 0) or 0),
-            max_turns=int(data.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS),
+            max_turns=stored_max_turns,
             created_at=float(data.get("created_at", 0.0) or 0.0),
             last_turn_at=float(data.get("last_turn_at", 0.0) or 0.0),
             last_verdict=data.get("last_verdict"),
@@ -1423,9 +1466,11 @@ class GoalManager:
       feed back into ``run_conversation``.
     """
 
-    def __init__(self, session_id: str, *, default_max_turns: int = DEFAULT_MAX_TURNS):
+    def __init__(self, session_id: str, *, default_max_turns: Optional[int] = DEFAULT_MAX_TURNS):
         self.session_id = session_id
-        self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
+        self.default_max_turns = (
+            None if default_max_turns is None else parse_goal_max_turns(default_max_turns)
+        )
         self._state: Optional[GoalState] = load_goal(session_id)
 
     # --- introspection ------------------------------------------------
@@ -1447,7 +1492,7 @@ class GoalManager:
         s = self._state
         if s is None or s.status in {"cleared",}:
             return "No active goal. Set one with /goal <text>."
-        turns = f"{s.turns_used}/{s.max_turns} turns"
+        turns = goal_turn_progress_label(s.turns_used, s.max_turns)
         sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
         con = ", contract" if self.has_contract() else ""
         gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
@@ -1481,7 +1526,11 @@ class GoalManager:
             goal=goal,
             status="active",
             turns_used=0,
-            max_turns=int(max_turns) if max_turns else self.default_max_turns,
+            max_turns=(
+                self.default_max_turns
+                if max_turns is None
+                else parse_goal_max_turns(max_turns)
+            ),
             created_at=time.time(),
             last_turn_at=0.0,
             contract=contract if contract is not None else GoalContract(),
@@ -2071,7 +2120,7 @@ class GoalManager:
                 ),
             }
 
-        if state.turns_used >= state.max_turns:
+        if state.max_turns is not None and state.turns_used >= state.max_turns:
             state.status = "paused"
             state.paused_reason = f"turn budget exhausted ({state.turns_used}/{state.max_turns})"
             save_goal(self.session_id, state)
@@ -2095,7 +2144,7 @@ class GoalManager:
             "verdict": "continue",
             "reason": reason,
             "message": (
-                f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}"
+                f"↻ Continuing toward goal ({goal_turn_progress_label(state.turns_used, state.max_turns)}): {reason}"
             ),
         }
 

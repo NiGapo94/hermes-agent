@@ -781,7 +781,7 @@ def _(rid, params: dict) -> dict:
         if not session:
             return _err(rid, 4001, "no active session")
         try:
-            from hermes_cli.goals import GoalManager
+            from hermes_cli.goals import GoalManager, goal_turn_budget_label, parse_goal_max_turns
         except Exception as exc:
             return _err(rid, 5030, f"goals unavailable: {exc}")
 
@@ -791,7 +791,7 @@ def _(rid, params: dict) -> dict:
 
         try:
             goals_cfg = _load_cfg().get("goals") or {}
-            max_turns = int(goals_cfg.get("max_turns", 20) or 20)
+            max_turns = parse_goal_max_turns(goals_cfg.get("max_turns", 20))
         except Exception:
             max_turns = 20
         mgr = GoalManager(session_id=sid_key, default_max_turns=max_turns)
@@ -844,9 +844,14 @@ def _(rid, params: dict) -> dict:
         except ValueError as exc:
             return _err(rid, 4004, f"invalid goal: {exc}")
 
+        stop_clause = (
+            "the goal is done, you pause/clear it, or the budget is exhausted."
+            if state.max_turns is not None
+            else "the goal is done or you pause/clear it."
+        )
         notice = (
-            f"⊙ Goal set ({state.max_turns}-turn budget): {state.goal}\n"
-            "I'll keep working until the goal is done, you pause/clear it, or the budget is exhausted.\n"
+            f"⊙ Goal set ({goal_turn_budget_label(state.max_turns)} budget): {state.goal}\n"
+            f"I'll keep working until {stop_clause}\n"
             "Controls: /goal status · /goal pause · /goal resume · /goal clear"
         )
         # Send the goal text as the kickoff prompt. The TUI client sees

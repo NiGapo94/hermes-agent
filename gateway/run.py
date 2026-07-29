@@ -21920,7 +21920,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
     # ────────────────────────────────────────────────────────────────
     # /goal — persistent cross-turn goals (Ralph-style loop)
     # ────────────────────────────────────────────────────────────────
-    def _goal_max_turns_from_config(self) -> int:
+    def _goal_max_turns_from_config(self) -> Optional[int]:
         """Resolve the configured /goal turn budget for gateway sessions.
 
         GatewayRunner.config is a GatewayConfig dataclass, not the full
@@ -21937,7 +21937,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 from hermes_cli.config import load_config
 
                 goals_cfg = (load_config() or {}).get("goals") or {}
-            return int(goals_cfg.get("max_turns", 20) or 20)
+            from hermes_cli.goals import parse_goal_max_turns
+
+            return parse_goal_max_turns(goals_cfg.get("max_turns", 20))
         except Exception:
             return 20
 

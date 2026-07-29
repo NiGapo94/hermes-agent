@@ -76,6 +76,34 @@ class TestHostHeaderValidator:
         ):
             assert not _is_accepted_host(malformed, "127.0.0.1", trusted)
 
+    def test_loopback_proxy_accepts_explicit_public_host(self, monkeypatch):
+        from hermes_cli.web_server import _is_accepted_host
+
+        monkeypatch.setenv(
+            "HERMES_DASHBOARD_PUBLIC_HOSTS",
+            "hermes.example.com, second.example.com:443",
+        )
+        assert _is_accepted_host("hermes.example.com", "127.0.0.1")
+        assert _is_accepted_host("SECOND.EXAMPLE.COM:9119", "localhost")
+        assert not _is_accepted_host("evil.example.com", "127.0.0.1")
+
+    def test_public_url_host_is_accepted_for_loopback_proxy(self, monkeypatch):
+        import hermes_cli.web_server as ws
+
+        monkeypatch.delenv("HERMES_DASHBOARD_PUBLIC_HOSTS", raising=False)
+        monkeypatch.setenv(
+            "HERMES_DASHBOARD_PUBLIC_URL",
+            "https://dashboard.example.com/base",
+        )
+        assert ws._is_accepted_host("dashboard.example.com:443", "127.0.0.1")
+
+    def test_public_host_configuration_forces_auth_gate(self, monkeypatch):
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_HOSTS", "dashboard.example.com")
+        assert ws.should_require_auth("127.0.0.1") is False
+        assert ws._dashboard_auth_required("127.0.0.1") is True
+
 
 class TestHostHeaderMiddleware:
     """End-to-end test via the FastAPI app — verify the middleware
