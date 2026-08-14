@@ -88,6 +88,54 @@ class CleanupCaptureAdapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
+class MultiMessageCleanupAdapter(CleanupCaptureAdapter):
+    """Progress send that Telegram had to split into multiple messages."""
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
+        first = self._mint_id()
+        continuation = self._mint_id()
+        raw_only = self._mint_id()
+        self.sent.append(
+            {
+                "chat_id": chat_id,
+                "content": content,
+                "message_id": first,
+                "metadata": metadata,
+            }
+        )
+        return SendResult(
+            success=True,
+            message_id=first,
+            continuation_message_ids=(continuation,),
+            raw_response={"message_ids": [first, continuation, raw_only]},
+        )
+
+
+class SplitEditCleanupAdapter(CleanupCaptureAdapter):
+    """Telegram edit that delivered overflow messages before failing."""
+
+    def __init__(self):
+        super().__init__()
+        self.split_edit_ids = set()
+
+    async def edit_message(self, chat_id, message_id, content) -> SendResult:
+        continuation = self._mint_id()
+        last = self._mint_id()
+        self.split_edit_ids.update({str(message_id), continuation, last})
+        return SendResult(
+            success=False,
+            message_id=last,
+            error="overflow_continuation_failed",
+            retryable=False,
+            continuation_message_ids=(continuation,),
+            raw_response={
+                "partial_overflow": True,
+                "last_message_id": last,
+                "continuation_message_ids": (continuation,),
+            },
+        )
+
+
 class NoDeleteAdapter(CleanupCaptureAdapter):
     """Adapter that inherits the base no-op delete_message (used to prove
     the cleanup path skips adapters without deletion support)."""
@@ -295,3 +343,89 @@ async def test_cleanup_chains_with_existing_callback(monkeypatch, tmp_path):
     # deletes at least one progress bubble.
     assert pre_existing_fired == [True]
     assert len(adapter.deleted) >= 1
+
+
+@pytest.mark.asyncio
+async def test_cleanup_callback_finishes_deletes_before_it_returns(monkeypatch, tmp_path):
+    """Post-delivery completion must mean the temporary bubble is already gone."""
+    adapter = CleanupCaptureAdapter()
+    runner = _make_runner(adapter)
+    gateway_run = _install_fakes(monkeypatch, ProgressAgent, cleanup_on=True)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-1001")
+    session_key = "agent:main:telegram:group:-1001"
+    result = await runner._run_agent(
+        message="hello",
+        context_prompt="",
+        history=[],
+        source=source,
+        session_id="sess-immediate-cleanup",
+        session_key=session_key,
+    )
+
+    assert result["final_response"] == "done"
+    cb = adapter.pop_post_delivery_callback(session_key)
+    assert callable(cb)
+    await _fire_post_delivery_cb(cb)
+    assert adapter.deleted, "cleanup callback returned before deletion completed"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_deletes_every_id_from_split_progress_send(monkeypatch, tmp_path):
+    """Telegram split/continuation messages must not survive final delivery."""
+    adapter = MultiMessageCleanupAdapter()
+    runner = _make_runner(adapter)
+    gateway_run = _install_fakes(monkeypatch, ProgressAgent, cleanup_on=True)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-1001")
+    session_key = "agent:main:telegram:group:-1001"
+    result = await runner._run_agent(
+        message="hello",
+        context_prompt="",
+        history=[],
+        source=source,
+        session_id="sess-split-cleanup",
+        session_key=session_key,
+    )
+
+    assert result["final_response"] == "done"
+    cb = adapter.pop_post_delivery_callback(session_key)
+    assert callable(cb)
+    await _fire_post_delivery_cb(cb)
+
+    sent_result_ids = set()
+    for sent in adapter.sent:
+        first = int(sent["message_id"])
+        sent_result_ids.update({str(first), str(first + 1), str(first + 2)})
+    assert {entry["message_id"] for entry in adapter.deleted} == sent_result_ids
+
+
+@pytest.mark.asyncio
+async def test_cleanup_tracks_ids_delivered_by_failed_split_edit(monkeypatch, tmp_path):
+    """Partially delivered edit-overflow messages are still temporary bubbles."""
+    adapter = SplitEditCleanupAdapter()
+    runner = _make_runner(adapter)
+    gateway_run = _install_fakes(monkeypatch, ProgressAgent, cleanup_on=True)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-1001")
+    session_key = "agent:main:telegram:group:-1001"
+    result = await runner._run_agent(
+        message="hello",
+        context_prompt="",
+        history=[],
+        source=source,
+        session_id="sess-split-edit-cleanup",
+        session_key=session_key,
+    )
+
+    assert result["final_response"] == "done"
+    cb = adapter.pop_post_delivery_callback(session_key)
+    assert callable(cb)
+    await _fire_post_delivery_cb(cb)
+
+    assert adapter.split_edit_ids
+    deleted_ids = {entry["message_id"] for entry in adapter.deleted}
+    assert adapter.split_edit_ids <= deleted_ids

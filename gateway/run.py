@@ -4877,7 +4877,9 @@ class TurnRunner:
                 kwargs["finalize"] = True
             if _edit_accepts_metadata:
                 kwargs["metadata"] = ctx._progress_metadata
-            return await adapter.edit_message(**kwargs)
+            result = await adapter.edit_message(**kwargs)
+            _track_progress_result(result)
+            return result
 
         def _progress_text(lines: list) -> str:
             return "\n".join(str(line) for line in lines)
@@ -4898,12 +4900,29 @@ class TurnRunner:
             return groups
 
         def _track_progress_result(result) -> None:
-            if (
-                ctx._cleanup_progress
-                and getattr(result, "success", False)
-                and getattr(result, "message_id", None)
-            ):
-                ctx._cleanup_msg_ids.append(str(result.message_id))
+            if not ctx._cleanup_progress or result is None:
+                return
+
+            message_ids: List[Any] = [getattr(result, "message_id", None)]
+            message_ids.extend(
+                getattr(result, "continuation_message_ids", None) or ()
+            )
+
+            raw_response = getattr(result, "raw_response", None)
+            if isinstance(raw_response, dict):
+                message_ids.extend(raw_response.get("message_ids") or ())
+                if raw_response.get("partial_overflow"):
+                    message_ids.append(raw_response.get("last_message_id"))
+                    message_ids.extend(
+                        raw_response.get("continuation_message_ids") or ()
+                    )
+
+            for message_id in message_ids:
+                if message_id is None:
+                    continue
+                normalized = str(message_id)
+                if normalized not in ctx._cleanup_msg_ids:
+                    ctx._cleanup_msg_ids.append(normalized)
 
         async def _send_progress_text(text: str):
             result = await adapter.send(
@@ -5067,12 +5086,7 @@ class TurnRunner:
                             reply_to=ctx._progress_reply_to,
                             metadata=ctx._progress_metadata,
                         )
-                        if (
-                            ctx._cleanup_progress
-                            and getattr(_flood_result, "success", False)
-                            and getattr(_flood_result, "message_id", None)
-                        ):
-                            ctx._cleanup_msg_ids.append(str(_flood_result.message_id))
+                        _track_progress_result(_flood_result)
                 else:
                     if can_edit:
                         # First tool: send all accumulated text as new message
@@ -5093,8 +5107,7 @@ class TurnRunner:
                         )
                     if result.success and result.message_id:
                         progress_msg_id = result.message_id
-                        if ctx._cleanup_progress:
-                            ctx._cleanup_msg_ids.append(str(result.message_id))
+                    _track_progress_result(result)
 
                 _last_edit_ts = time.monotonic()
 
@@ -30581,25 +30594,23 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             _ids_snapshot = list(_cleanup_msg_ids)
             _chat_id_snapshot = source.chat_id
             _adapter_snapshot = _cleanup_adapter
-            _loop_snapshot = asyncio.get_running_loop()
-
-            def _cleanup_temp_bubbles() -> None:
-                async def _delete_all() -> None:
-                    for _mid in _ids_snapshot:
-                        try:
-                            await _adapter_snapshot.delete_message(
-                                _chat_id_snapshot, _mid
+            async def _cleanup_temp_bubbles() -> None:
+                for _mid in _ids_snapshot:
+                    try:
+                        _deleted = await _adapter_snapshot.delete_message(
+                            _chat_id_snapshot, _mid
+                        )
+                        if not _deleted:
+                            logger.debug(
+                                "Temporary progress bubble %s could not be deleted",
+                                _mid,
                             )
-                        except Exception:
-                            pass
-                try:
-                    safe_schedule_threadsafe(
-                        _delete_all(), _loop_snapshot,
-                        logger=logger,
-                        log_message="Temp bubble cleanup scheduling error",
-                    )
-                except Exception:
-                    pass
+                    except Exception as _delete_err:
+                        logger.debug(
+                            "Temporary progress bubble cleanup failed for %s: %s",
+                            _mid,
+                            _delete_err,
+                        )
 
             try:
                 _cleanup_adapter.register_post_delivery_callback(
