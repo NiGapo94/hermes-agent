@@ -76,6 +76,35 @@ async def test_gateway_goal_uses_goals_max_turns_from_full_config(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_gateway_goal_accepts_unlimited_turn_budget(tmp_path, monkeypatch):
+    """The explicit unlimited value must survive config parsing and persistence."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "goals:\n  max_turns: unlimited\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    goals._DB_CACHE.clear()
+
+    runner = _make_runner()
+    response = await GatewayRunner._handle_goal_command(runner, _make_goal_event())
+
+    try:
+        assert "⊙ Goal set (unlimited budget): ship the benchmark" in response
+        state = goals.GoalManager("sid-gateway-goal-config").state
+        assert state is not None
+        assert state.max_turns is None
+    finally:
+        goals._DB_CACHE.clear()
+
+
+@pytest.mark.parametrize("value", ["unlimited", "infinite", "inf", "none", "∞"])
+def test_goal_turn_budget_unlimited_aliases(value):
+    assert goals.parse_goal_max_turns(value) is None
+    assert goals.goal_turn_budget_label(None) == "unlimited"
+
+
+@pytest.mark.asyncio
 async def test_goal_command_slow_db_init_still_persists(tmp_path, monkeypatch):
     """A slow state.db init (cold cache, first /goal of the process) must
     not silently drop the goal write: the gateway warms the cache off-loop,
