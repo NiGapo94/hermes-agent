@@ -735,16 +735,27 @@ def _dashboard_public_hosts() -> frozenset[str]:
     """
     from hermes_cli.dashboard_auth.prefix import resolve_public_url
 
+    hosts: set[str] = set()
+
+    # Backward-compatible multi-host declaration used by reverse-proxy
+    # deployments. Each token is still passed through the strict Host-authority
+    # parser below; malformed values are ignored rather than broadening trust.
+    for value in re.split(
+        r"[,\s]+", os.environ.get("HERMES_DASHBOARD_PUBLIC_HOSTS", "")
+    ):
+        hostname = _host_header_hostname(value)
+        if hostname:
+            hosts.add(hostname)
+
     public_url = resolve_public_url()
-    if not public_url:
-        return frozenset()
-    try:
-        hostname = urllib.parse.urlparse(public_url).hostname
-    except ValueError:
-        return frozenset()
-    if not hostname:
-        return frozenset()
-    return frozenset({hostname.lower()})
+    if public_url:
+        try:
+            hostname = urllib.parse.urlparse(public_url).hostname
+        except ValueError:
+            hostname = None
+        if hostname:
+            hosts.add(hostname.lower())
+    return frozenset(hosts)
 
 
 def should_require_auth(host: str, allow_public: bool = False) -> bool:
@@ -788,6 +799,11 @@ def should_require_dashboard_auth(
     )
 
 
+def _dashboard_auth_required(host: str) -> bool:
+    """Backward-compatible wrapper for existing service deployments/tests."""
+    return should_require_dashboard_auth(host)
+
+
 def _host_header_hostname(host_header: str) -> str:
     """Return a normalized hostname from a valid HTTP Host authority.
 
@@ -829,7 +845,7 @@ def _host_header_hostname(host_header: str) -> str:
 def _is_accepted_host(
     host_header: str,
     bound_host: str,
-    trusted_public_hosts: frozenset[str] = frozenset(),
+    trusted_public_hosts: Optional[frozenset[str]] = None,
 ) -> bool:
     """True if the Host header targets the interface we bound to.
 
@@ -840,6 +856,9 @@ def _is_accepted_host(
     - Any host when bound to 0.0.0.0 (explicit opt-in to non-loopback,
       no protection possible at this layer)
     """
+    if trusted_public_hosts is None:
+        trusted_public_hosts = _dashboard_public_hosts()
+
     host_only = _host_header_hostname(host_header)
     if not host_only:
         return False
