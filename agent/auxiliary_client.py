@@ -8484,17 +8484,6 @@ def _resolve_task_provider_model(
 
 _DEFAULT_AUX_TIMEOUT = 30.0
 
-# Compression summarises large conversation histories; a reasoning auxiliary
-# model (e.g. Codex / GPT-5.5) can legitimately take longer than the default
-# ``auxiliary.compression.timeout`` (120 s), causing the stream to time out and
-# the compressor to fall back to the deterministic context marker (#54915).
-# This is a bounded *floor* applied only to config-derived compression timeouts
-# — it does not affect other auxiliary tasks and does not override an explicit
-# per-call ``timeout=``.  A floor is harmless for fast compression models
-# (they finish before the deadline) and is a minimum, so a higher config value
-# is kept unchanged.
-_COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
-
 
 def _get_auxiliary_task_config(task: str) -> Dict[str, Any]:
     """Return the config dict for auxiliary.<task>, or {} when unavailable.
@@ -8679,16 +8668,13 @@ def _effective_aux_timeout(task: str, timeout: Optional[float]) -> float:
 
     Uses the caller-provided ``timeout`` when given; otherwise reads
     ``auxiliary.{task}.timeout`` from config via :func:`_get_task_timeout`.
-    For the ``compression`` task only, applies a bounded floor so a reasoning
-    model summarising a large context is not cut off by the default timeout
-    (#54915).  The floor is intentionally skipped when the caller passes an
-    explicit ``timeout=`` — explicit per-call deadlines are always honoured —
-    and it is a minimum (``max``), so a config value already above it is kept.
+
+    The configured value is a real deadline for every task, including
+    compression.  Do not silently raise it: a previous 300-second compression
+    floor made a configured 30-second Luna timeout ineffective and allowed
+    abandoned summary workers to accumulate behind the turn.
     """
-    effective = timeout if timeout is not None else _get_task_timeout(task)
-    if timeout is None and task == "compression":
-        effective = max(effective, _COMPRESSION_TIMEOUT_FLOOR_SECONDS)
-    return effective
+    return timeout if timeout is not None else _get_task_timeout(task)
 
 
 def _get_task_extra_body(task: str) -> Dict[str, Any]:

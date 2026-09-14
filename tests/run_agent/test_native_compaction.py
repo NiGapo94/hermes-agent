@@ -61,6 +61,11 @@ class TestRouteGate:
             "https://chatgpt.com/backend-api/codex", is_codex_backend=True
         )
 
+    def test_codex_backend_flag_does_not_trust_an_arbitrary_host(self):
+        assert not is_direct_openai_route(
+            "https://relay.example.invalid/v1", is_codex_backend=True
+        )
+
     def test_everything_else_rejected(self):
         for url in (
             "https://openrouter.ai/api/v1",
@@ -89,6 +94,13 @@ class TestRequestGate:
             is_codex_backend=True,
         )
         assert payload is not None
+
+    def test_codex_provider_name_cannot_enable_payload_on_a_relay(self):
+        payload = native_compaction_context_management(
+            _agent(base_url="https://relay.example.invalid/v1"),
+            is_codex_backend=True,
+        )
+        assert payload is None
 
     def test_disabled_by_default_config_value(self):
         assert (

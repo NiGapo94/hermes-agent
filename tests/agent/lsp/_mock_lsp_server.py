@@ -25,6 +25,9 @@ Behaviour (all behaviours selectable via env var ``MOCK_LSP_SCRIPT``):
   ``didChange`` sleeps ``MOCK_LSP_PUSH_DELAY`` seconds (default 1.0)
   and then pushes EMPTY diagnostics.  Models a server that fixes
   the ghost if you actually wait for it.  Pull endpoint rejects.
+- ``"versionless"`` — errors on ``didOpen``, clean on ``didChange``, and
+  no ``version`` field in publishDiagnostics.  Push-only: the pull
+  endpoint rejects.
 - ``"clean_eof"`` — closes stdout after ``didOpen`` but keeps the
   process and stdin alive.
 - ``"malformed_frame"`` — writes an invalid frame after ``didOpen``,
@@ -157,21 +160,22 @@ def main():
             diagnostics = []
             if script == "errors":
                 diagnostics = error_diag
+            if script == "versionless":
+                diagnostics = [] if is_change else error_diag
+            params = {"uri": uri, "version": version, "diagnostics": diagnostics}
+            if script == "versionless":
+                del params["version"]
             write_message(
                 {
                     "jsonrpc": "2.0",
                     "method": "textDocument/publishDiagnostics",
-                    "params": {
-                        "uri": uri,
-                        "version": version,
-                        "diagnostics": diagnostics,
-                    },
+                    "params": params,
                 }
             )
             continue
 
         if msg.get("method") == "textDocument/diagnostic":
-            if script in {"stale", "slow_push"}:
+            if script in {"stale", "slow_push", "versionless"}:
                 # These scripts model push-only servers so the ghost
                 # can't be papered over by the pull channel.
                 write_message(

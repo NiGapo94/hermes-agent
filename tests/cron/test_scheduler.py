@@ -242,6 +242,23 @@ class TestResolveDeliveryTarget:
             "_resolved_from": "explicit",
         }
 
+    def test_explicit_telegram_topic_bypasses_conflicting_directory_topic(self):
+        """A native chat/thread target must never be rewritten by the directory."""
+        job = {"deliver": "telegram:-1003724596514:17"}
+        with patch(
+            "gateway.channel_directory.resolve_channel_name",
+            return_value="-1009999999999:88",
+        ) as resolve_mock:
+            result = _resolve_delivery_target(job)
+
+        resolve_mock.assert_not_called()
+        assert result == {
+            "platform": "telegram",
+            "chat_id": "-1003724596514",
+            "thread_id": "17",
+            "_resolved_from": "explicit",
+        }
+
 
     def test_human_friendly_label_resolved_via_channel_directory(self):
         """deliver: 'whatsapp:Alice (dm)' resolves to the real JID."""

@@ -44,6 +44,8 @@ from agent.error_classifier import FailoverReason, classify_api_error
 from agent.message_metadata import append_message
 from agent.turn_context import (
     _compression_warrants_another_preflight_pass,
+    _local_emergency_preflight_required,
+    _native_responses_owns_preflight,
     _review_fork_first_request_pending,
     build_turn_context,
     compose_user_api_content,
@@ -2746,6 +2748,9 @@ def run_conversation(
         _compression_cooldown = getattr(
             _compressor, "get_active_compression_failure_cooldown", lambda: None
         )()
+        _native_responses_auto = _native_responses_owns_preflight(
+            agent, request_pressure_tokens
+        )
         if (
             agent.compression_enabled
             and not _review_fork_first_request_pending(agent)
@@ -2754,7 +2759,13 @@ def run_conversation(
             and not _preflight_compression_blocked
             and not _defer_preflight(request_pressure_tokens)
             and not _compression_cooldown
-            and _compressor.should_compress(request_pressure_tokens)
+            and not _native_responses_auto
+            and (
+                _compressor.should_compress(request_pressure_tokens)
+                or _local_emergency_preflight_required(
+                    agent, request_pressure_tokens
+                )
+            )
         ):
             if _moa_prepared_request is not None:
                 pending_moa_prepared_request = _moa_prepared_request
@@ -7693,10 +7704,27 @@ def run_conversation(
                         messages, tools=agent.tools or None
                     )
 
+                # Native Responses compaction is attached to the NEXT request
+                # and must retain ownership here just as it does at turn and
+                # pre-API preflight. Starting the local Luna summarizer from a
+                # stale/rough post-tool estimate defeats native compaction and
+                # blocks the turn for minutes. A real provider rejection is
+                # handled by the overflow/rejection recovery paths, where local
+                # compression remains available.
+                _native_post_tool_owner = _native_responses_owns_preflight(
+                    agent, _real_tokens
+                )
+
                 if (
                     agent.compression_enabled
                     and compression_attempts < max_compression_attempts
-                    and _compressor.should_compress(_real_tokens)
+                    and not _native_post_tool_owner
+                    and (
+                        _compressor.should_compress(_real_tokens)
+                        or _local_emergency_preflight_required(
+                            agent, _real_tokens
+                        )
+                    )
                 ):
                     compression_attempts += 1
                     # Compression is actually running (block cleared / was
@@ -7745,7 +7773,7 @@ def run_conversation(
                                 final_response = _HANDOFF_SKIP_FINAL_RESPONSE
                             _turn_exit_reason = "compaction_handoff_not_actionable"
                             break
-                elif agent.compression_enabled:
+                elif agent.compression_enabled and not _native_post_tool_owner:
                     # Over threshold but compression is blocked (summary-LLM
                     # cooldown or anti-thrashing). Surface a deduped warning so
                     # the user isn't left with a silently growing context that

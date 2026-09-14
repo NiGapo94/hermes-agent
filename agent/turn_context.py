@@ -103,6 +103,57 @@ def _preflight_request_tokens(
     )
 
 
+def _native_responses_owns_preflight(agent: Any, request_tokens: int) -> bool:
+    """Let native Responses compaction run before the local summary model.
+
+    Native compaction is attached to the next provider request, so Hermes must
+    not start its slower auxiliary summarizer merely because a conservative
+    local estimate crossed the native threshold first. The provider sees the
+    native ``context_management`` instruction on the request itself; therefore
+    a rough estimate above Hermes' nominal context window is not evidence that
+    native compaction failed. Local compression takes over only when the route
+    is ineligible or the provider actually rejects the native request.
+    """
+    if getattr(agent, "api_mode", None) != "codex_responses":
+        return False
+    try:
+        from agent.codex_responses_adapter import classify_responses_route
+        from agent.native_compaction import native_compaction_context_management
+
+        route = classify_responses_route(agent)
+        context_management = native_compaction_context_management(
+            agent,
+            is_codex_backend=route.is_codex_backend,
+            is_xai_responses=route.is_xai_responses,
+            is_github_responses=route.is_github_responses,
+        )
+        if not context_management:
+            return False
+    except (AttributeError, TypeError, ValueError):
+        return False
+    except Exception:
+        logger.debug(
+            "Native Responses preflight ownership check failed",
+            exc_info=True,
+        )
+        return False
+
+    return True
+
+
+def _local_emergency_preflight_required(agent: Any, request_tokens: int) -> bool:
+    """Require local rescue near the hard limit on non-native routes only."""
+    if _native_responses_owns_preflight(agent, request_tokens):
+        return False
+    try:
+        context_length = int(agent.context_compressor.context_length)
+        request_tokens = int(request_tokens)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    safety_margin = max(8_192, int(context_length * 0.05))
+    return request_tokens >= max(1_024, context_length - safety_margin)
+
+
 def compose_user_api_content(
     content: Any,
     ext_prefetch_cache: str,
@@ -1011,6 +1062,9 @@ def build_turn_context(
             ).lower()
             in {"native", "off"}
         )
+        _native_responses_auto = _native_responses_owns_preflight(
+            agent, _preflight_tokens
+        )
 
         if not _preflight_deferred:
             _last = _compressor.last_prompt_tokens
@@ -1052,8 +1106,16 @@ def build_turn_context(
                 "(mode=%s); Hermes will not start thread compaction here.",
                 getattr(agent, "codex_app_server_auto_compaction", "native"),
             )
+        elif _native_responses_auto:
+            logger.info(
+                "Skipping local preflight compression at ~%s tokens; native "
+                "Responses compaction owns the next provider request",
+                f"{_preflight_tokens:,}",
+            )
         else:
-            _should_compress_now = _compressor.should_compress(_preflight_tokens)
+            _should_compress_now = _compressor.should_compress(
+                _preflight_tokens
+            ) or _local_emergency_preflight_required(agent, _preflight_tokens)
             if not _should_compress_now:
                 # Context is over threshold but compression is blocked
                 # (summary-LLM cooldown or anti-thrashing). Ask should_compress_info
@@ -1199,7 +1261,12 @@ def build_turn_context(
             # cooldown, deferred estimate, or codex-native route must keep
             # the engine hook un-consulted (#20316 contract — the cooldown
             # exists precisely because compression recently failed).
-            if _compression_cooldown or _preflight_deferred or _codex_native_auto:
+            if (
+                _compression_cooldown
+                or _preflight_deferred
+                or _codex_native_auto
+                or _native_responses_auto
+            ):
                 _engine_preflight = None
             else:
                 _engine_preflight = getattr(

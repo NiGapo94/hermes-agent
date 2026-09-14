@@ -526,8 +526,13 @@ class LSPService:
         srv = find_server_for_file(file_path)
         if not (ws and gated and srv):
             return []
+        # Match _get_or_spawn(): clients live under the resolved project root,
+        # which can be a nested package.json project, not the enclosing workspace.
+        root = srv.resolve_root(file_path, ws)
+        if root is None:
+            return []
         with self._state_lock:
-            client = self._clients.get((srv.server_id, ws))
+            client = self._clients.get((srv.server_id, root))
         if client is None:
             return []
         return list(client.diagnostics_for(file_path, fresh_only=True))

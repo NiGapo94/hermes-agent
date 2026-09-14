@@ -792,6 +792,11 @@ class LSPClient:
                 ]
             else:
                 content_changes = [{"text": text}]
+            # Invalidate older results BEFORE awaiting the send: a versionless
+            # push read during that await must be credited with the new version.
+            # A swallowed send failure leaves it unsatisfied ("no verdict").
+            doc.version = new_version
+            doc.text = text
             await self._send_notification(
                 "textDocument/didChange",
                 {
@@ -799,11 +804,6 @@ class LSPClient:
                     "contentChanges": content_changes,
                 },
             )
-            # Bumping the version is the whole invalidation story:
-            # every stored result tagged with an older version is now
-            # stale by definition (see _DocState).
-            doc.version = new_version
-            doc.text = text
             return new_version
 
         # First open: didChangeWatchedFiles CREATED + didOpen.

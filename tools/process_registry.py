@@ -3155,6 +3155,15 @@ def _delegation_attribution_line(evt: dict) -> "str | None":
     return line
 
 
+_COMPLETION_REPLY_POLICY = (
+    "This is a background result, not a new user request. If it only confirms "
+    "work already reported complete, respond with exactly NO_REPLY; do not send "
+    "an acknowledgement or another completion message. Report a new failure, "
+    "changed conclusion or previously undelivered requested result once. "
+    "If required work is still pending, incorporate this result into that work."
+)
+
+
 def format_process_notification(evt: dict) -> "str | None":
     """Format a process notification event into a [IMPORTANT: ...] message.
 
@@ -3195,7 +3204,9 @@ def format_process_notification(evt: dict) -> "str | None":
         return text
 
     if evt_type == "async_delegation":
-        return _format_async_delegation(evt)
+        text = _format_async_delegation(evt)
+        header, separator, body = text.partition("\n")
+        return f"{header}\n{_COMPLETION_REPLY_POLICY}\n{body}" if separator else text
 
     _exit = evt.get("exit_code", "?")
     _out = evt.get("output", "")
@@ -3216,7 +3227,7 @@ def format_process_notification(evt: dict) -> "str | None":
         _status = "exited"
     text = (
         f"[IMPORTANT: Background process {_sid} {_status} "
-        f"(exit code {_exit}{_signal}).\n"
+        f"(exit code {_exit}{_signal}).\n{_COMPLETION_REPLY_POLICY}\n"
     )
     if _attribution:
         text += f"{_attribution}\n"

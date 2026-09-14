@@ -26677,10 +26677,13 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
     @staticmethod
     def _format_coalesced_process_completions(entries: list[tuple[str, dict, asyncio.Future]]) -> str:
         """Build one bounded synthetic event from several redacted completions."""
+        from tools.process_registry import _COMPLETION_REPLY_POLICY
+
         lines = [
             f"[IMPORTANT: {len(entries)} background processes completed for this session.",
             "Treat these results as one completion batch and send at most one "
             "consolidated user-facing response.",
+            _COMPLETION_REPLY_POLICY,
         ]
         shown = entries[:10]
         for _text, evt, _future in shown:
@@ -26895,6 +26898,8 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
     @staticmethod
     def _format_coalesced_async_delegations(blocks: list[str]) -> str:
         """Join per-delegation formatted blocks into one consolidated turn."""
+        from tools.process_registry import _COMPLETION_REPLY_POLICY
+
         header = (
             f"[IMPORTANT: {len(blocks)} background subagent delegations "
             "completed for this session. Treat these results as one "
@@ -26902,7 +26907,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             "response. If a result does not change the current conclusion, "
             "absorb it silently.]"
         )
-        return "\n\n".join([header, *blocks])
+        return "\n\n".join([header, _COMPLETION_REPLY_POLICY, *blocks])
 
     async def _deliver_async_delegation_group(
         self, group: list[dict],

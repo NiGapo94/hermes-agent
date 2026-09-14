@@ -1660,6 +1660,90 @@ def test_run_conversation_codex_replay_payload_keeps_call_id(monkeypatch):
     assert function_output["call_id"] == "call_1"
 
 
+def test_native_compaction_owns_safe_preflight_and_tool_loop_pressure(monkeypatch):
+    """Safe Codex requests must not wait for the local summary model first."""
+    import agent.conversation_loop as conversation_loop_module
+    import agent.turn_context as turn_context_module
+
+    agent = _build_agent(monkeypatch)
+    agent.model = "gpt-5.6-sol"
+    agent.codex_responses_native_compaction = True
+    agent.codex_responses_compact_threshold = 120_000
+    agent.context_compressor.context_length = 272_000
+    agent.context_compressor.threshold_tokens = 263_840
+
+    responses = [
+        _codex_tool_call_response(),
+        _codex_message_response("done after native compaction"),
+    ]
+    responses[0].usage = SimpleNamespace(
+        input_tokens=150_000,
+        output_tokens=4,
+        total_tokens=150_004,
+    )
+    requests = []
+    monkeypatch.setattr(
+        agent,
+        "_interruptible_api_call",
+        lambda api_kwargs: requests.append(api_kwargs) or responses.pop(0),
+    )
+    monkeypatch.setattr(
+        turn_context_module,
+        "estimate_request_tokens_rough",
+        lambda *_args, **_kwargs: 150_000,
+    )
+    ownership_tokens = []
+    real_native_owner = conversation_loop_module._native_responses_owns_preflight
+
+    def _record_native_owner(candidate_agent, request_tokens):
+        ownership_tokens.append(request_tokens)
+        return real_native_owner(candidate_agent, request_tokens)
+
+    monkeypatch.setattr(
+        conversation_loop_module,
+        "_native_responses_owns_preflight",
+        _record_native_owner,
+    )
+
+    def _fake_execute_tool_calls(
+        assistant_message, messages, effective_task_id, api_call_count=0
+    ):
+        for call in assistant_message.tool_calls:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": "x" * 80_000,
+                }
+            )
+
+    monkeypatch.setattr(agent, "_execute_tool_calls", _fake_execute_tool_calls)
+    compress_calls = []
+    monkeypatch.setattr(
+        agent,
+        "_compress_context",
+        lambda *args, **kwargs: compress_calls.append((args, kwargs)),
+    )
+    history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"row {i}"}
+        for i in range(30)
+    ]
+
+    result = agent.run_conversation("continue", conversation_history=history)
+
+    assert result["completed"] is True
+    assert result["final_response"] == "done after native compaction"
+    assert compress_calls == []
+    assert len(ownership_tokens) >= 2
+    assert any(150_000 <= tokens < 258_400 for tokens in ownership_tokens)
+    assert len(requests) == 2
+    assert all(
+        request["context_management"]
+        == [{"type": "compaction", "compact_threshold": 120_000}]
+        for request in requests
+    )
+
+
 
 
 

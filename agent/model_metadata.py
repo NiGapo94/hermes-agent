@@ -3664,6 +3664,21 @@ def _count_image_tokens(msg: Dict[str, Any], cost_per_image: int) -> int:
     return count * cost_per_image
 
 
+def strip_opaque_replay_items(items: Any) -> Any:
+    """Exclude provider-priced ciphertext from local estimates (upstream 562e6e4824).
+
+    Preserve replay data; only the estimation shadow is changed. Real provider
+    usage remains authoritative for the opaque item's token cost.
+    """
+    if not isinstance(items, list):
+        return items
+    return [
+        {k: ("" if k == "encrypted_content" else v) for k, v in item.items()}
+        if isinstance(item, dict) else item
+        for item in items
+    ]
+
+
 def _wire_message_shadow(msg: Dict[str, Any]) -> Dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
 
@@ -3721,6 +3736,10 @@ def _wire_message_shadow(msg: Dict[str, Any]) -> Dict[str, Any]:
                 shadow[k] = v.get("text_summary", "")
             else:
                 shadow[k] = v
+        elif k == "codex_reasoning_items":
+            shadow[k] = strip_opaque_replay_items(v)
+        elif k == "encrypted_content":
+            shadow[k] = ""
         else:
             shadow[k] = v
     return shadow

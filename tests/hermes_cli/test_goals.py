@@ -117,6 +117,33 @@ class TestGoalManager:
         assert "active" in mgr.status_line().lower()
         assert "port the thing" in mgr.status_line()
 
+    def test_evaluate_after_turn_unlimited_budget_continues(self, hermes_home):
+        from hermes_cli import goals
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="unlimited-goal", default_max_turns=None)
+        state = mgr.set("finish every required step")
+        assert state.max_turns is None
+
+        with patch.object(
+            goals,
+            "judge_goal",
+            return_value=("continue", "more remains", False, None, False),
+        ):
+            for turn in range(1, 4):
+                decision = mgr.evaluate_after_turn(f"step {turn}")
+                assert decision["should_continue"] is True
+                assert mgr.state is not None
+                assert mgr.state.turns_used == turn
+
+        assert mgr.is_active()
+        assert "3/∞ turns" in mgr.status_line()
+        reloaded = GoalManager(
+            session_id="unlimited-goal", default_max_turns=20
+        )
+        assert reloaded.state is not None
+        assert reloaded.state.max_turns is None
+
 
 
 
