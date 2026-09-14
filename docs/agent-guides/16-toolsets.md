@@ -1,19 +1,9 @@
-## Toolsets
+# Toolsets — current guidance
 
-All toolsets are defined in `toolsets.py` as a single `TOOLSETS` dict.
-Each platform's adapter picks a base toolset (e.g. Telegram uses
-`"messaging"`); `_HERMES_CORE_TOOLS` is the default bundle most
-platforms inherit from.
+This stable local entry point replaces the earlier extracted architecture snapshot.
+Root `AGENTS.md` still applies. Before matching work or review, read each applicable
+current guide below **in full**; multiple matches accumulate, including indirect
+effects. Do not treat this forwarding page as a substitute for its targets.
 
-Current toolset keys: `browser`, `clarify`, `code_execution`, `cronjob`,
-`debugging`, `delegation`, `discord`, `discord_admin`, `feishu_doc`,
-`feishu_drive`, `file`, `homeassistant`, `image_gen`, `kanban`, `memory`,
-`messaging`, `moa`, `rl`, `safe`, `search`, `session_search`, `skills`,
-`spotify`, `terminal`, `todo`, `tts`, `video`, `vision`, `web`, `yuanbao`.
-
-Enable/disable per platform via `hermes tools` (the curses UI) or the
-`tools.<platform>.enabled` / `tools.<platform>.disabled` lists in
-`config.yaml`.
-
----
-
+- Toolset availability and platform bundles: [tools/AGENTS.md](../../tools/AGENTS.md).
+- Session capability versus process-wide reachability: [docs/agent-guides/02-contribution.md](../../docs/agent-guides/02-contribution.md).

@@ -1,24 +1,9 @@
-"""Regression tests for the compression-scoped auxiliary timeout floor (#54915).
+"""Operator timeout authority at the sync and async auxiliary client boundary.
 
-Context compression summarises large conversation histories.  When the
-resolved auxiliary provider is a reasoning model (e.g. Codex / GPT-5.5) the
-summary can legitimately exceed the default ``auxiliary.compression.timeout``
-of 120 s, causing the stream to time out and the compressor to fall back to a
-deterministic context marker — silently losing the LLM summary.
-
-The fix layers a *bounded* timeout floor on top of the config-derived
-compression timeout, while honouring the four constraints from the issue:
-
-  * Only the ``compression`` task gets the floor (other auxiliary tasks keep
-    their own timeouts).
-  * An explicit per-call ``timeout=`` override is **not** floored.
-  * The floor is a minimum — a config value already above it is unchanged.
-  * Both the sync (``call_llm``) and async (``async_call_llm``) paths are
-    covered.
-
-These tests exercise the real ``call_llm`` / ``async_call_llm`` production
-paths with a mocked LLM client and assert the timeout that actually reaches
-``client.chat.completions.create``.
+The historical test filename refers to the removed implicit 300s floor.
+Compression must honor its configured budget, just like every other task;
+long summaries are handled by watermark-fenced background adoption, not a
+hidden timeout extension. Explicit per-call deadlines still take precedence.
 """
 
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -26,12 +11,6 @@ from unittest.mock import patch, MagicMock, AsyncMock
 import pytest
 
 from agent.auxiliary_client import call_llm, async_call_llm
-
-# The committed bounded floor for config-derived compression timeouts.
-# Behaviour contract (see AGENTS.md "Behavior contracts over snapshots"):
-# compression's effective timeout must be at least this when it is
-# config-derived.
-COMPRESSION_TIMEOUT_FLOOR = 300.0
 
 # The default ``auxiliary.compression.timeout`` shipped in the config schema
 # (hermes_cli/config.py).  Simulated here as the config-derived value.
@@ -61,9 +40,9 @@ def _patches(client, *, task_timeout):
     and the config-derived task timeout."""
     return (
         patch("agent.auxiliary_client._resolve_task_provider_model",
-              return_value=("openai-codex", "gpt-5.5", None, None, None)),
+              return_value=("openai-codex", "gpt-6-astra", None, None, None)),
         patch("agent.auxiliary_client._get_cached_client",
-              return_value=(client, "gpt-5.5")),
+              return_value=(client, "gpt-6-astra")),
         patch("agent.auxiliary_client._validate_llm_response",
               side_effect=lambda resp, _task, **_kw: resp),
         patch("agent.auxiliary_client._get_task_timeout",
@@ -71,12 +50,11 @@ def _patches(client, *, task_timeout):
     )
 
 
-class TestCompressionTimeoutFloorSync:
-    """Sync ``call_llm`` applies the floor to config-derived compression timeouts."""
+class TestCompressionTimeoutAuthoritySync:
+    """Sync ``call_llm`` preserves config-derived compression timeouts."""
 
-    def test_config_derived_compression_timeout_is_raised_to_floor(self):
-        """Layer 1: compression with a 120 s config timeout must reach the
-        client with at least the 300 s floor."""
+    def test_config_derived_compression_timeout_is_preserved(self):
+        """A configured120s reaches the client unchanged."""
         client = _client_sync()
         p1, p2, p3, p4 = _patches(client, task_timeout=COMPRESSION_CONFIG_TIMEOUT)
         with p1, p2, p3, p4:
@@ -85,18 +63,11 @@ class TestCompressionTimeoutFloorSync:
                 messages=[{"role": "user", "content": "summarise this"}],
             )
         timeout = client.chat.completions.create.call_args.kwargs["timeout"]
-        assert timeout >= COMPRESSION_TIMEOUT_FLOOR, (
-            f"compression timeout {timeout} should be >= floor "
-            f"{COMPRESSION_TIMEOUT_FLOOR}"
-        )
-        assert timeout > COMPRESSION_CONFIG_TIMEOUT, (
-            "the too-low config timeout must not pass through unchanged"
-        )
+        assert timeout == COMPRESSION_CONFIG_TIMEOUT
 
 
     def test_non_compression_task_is_not_floored(self):
-        """Layer 4: only ``compression`` gets the floor; another auxiliary
-        task with the same low config timeout must pass it through."""
+        """Non-compression task timeouts remain unchanged too."""
         client = _client_sync()
         low = 30.0
         p1, p2, p3, p4 = _patches(client, task_timeout=low)
@@ -112,11 +83,11 @@ class TestCompressionTimeoutFloorSync:
 
 
 
-class TestCompressionTimeoutFloorAsync:
-    """Async ``async_call_llm`` mirrors the sync floor (Layer 2)."""
+class TestCompressionTimeoutAuthorityAsync:
+    """Async ``async_call_llm`` mirrors sync timeout authority."""
 
     @pytest.mark.asyncio
-    async def test_async_config_derived_compression_timeout_is_raised_to_floor(self):
+    async def test_async_config_derived_compression_timeout_is_preserved(self):
         client = _client_async()
         p1, p2, p3, p4 = _patches(client, task_timeout=COMPRESSION_CONFIG_TIMEOUT)
         with p1, p2, p3, p4:
@@ -125,10 +96,7 @@ class TestCompressionTimeoutFloorAsync:
                 messages=[{"role": "user", "content": "summarise this"}],
             )
         timeout = client.chat.completions.create.call_args.kwargs["timeout"]
-        assert timeout >= COMPRESSION_TIMEOUT_FLOOR, (
-            f"async compression timeout {timeout} should be >= floor "
-            f"{COMPRESSION_TIMEOUT_FLOOR}"
-        )
+        assert timeout == COMPRESSION_CONFIG_TIMEOUT
 
     @pytest.mark.asyncio
     async def test_async_explicit_per_call_timeout_is_not_floored(self):

@@ -1,208 +1,98 @@
-## Testing
+## Testing (applies everywhere)
 
-### Python
-**ALWAYS use `scripts/run_tests.sh`** — do not call `pytest` directly. The script enforces
-hermetic environment parity with CI (unset credential vars, TZ=UTC, LANG=C.UTF-8,
-per-file subprocess isolation via `scripts/run_tests_parallel.py` — no xdist,
-worker count auto-scaled from CPU count). Direct `pytest`
-on a 16+ core developer machine with API keys set diverges from CI in ways
-that have caused multiple "works locally, fails in CI" incidents (and the reverse).
+**ALWAYS use `scripts/run_tests.sh`**, never bare `pytest`. It enforces CI parity: credential
+vars unset, `TZ=UTC`, `LANG=C.UTF-8`, `HERMES_HOME` → temp dir, and per-file subprocess
+isolation via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count) so
+module-level dicts/ContextVars cannot leak between files. Direct `pytest` on a big machine
+with API keys set has caused repeated "works locally, fails in CI" incidents (and the reverse).
 
 ```bash
-scripts/run_tests.sh                                  # full suite, CI-parity
-scripts/run_tests.sh tests/gateway/                   # one directory
-scripts/run_tests.sh tests/agent/test_foo.py -k test_x  # one test (file + -k; the runner is file-granular)
-scripts/run_tests.sh -v --tb=long                     # pass-through pytest flags
+scripts/run_tests.sh                                    # full suite
+scripts/run_tests.sh tests/gateway/                     # one directory
+scripts/run_tests.sh tests/agent/test_foo.py -k test_x  # runner is file-granular; -k narrows
+scripts/run_tests.sh -v --tb=long                       # pytest flags pass through
 ```
 
-**Flake policy:** the runner auto-retries a failing test FILE once in a fresh
-subprocess (`--file-retries`, default 1; `HERMES_TEST_FILE_RETRIES=0` to
-disable). Pass-on-retry counts as green but is printed in a `⚠ FLAKY` summary
-section with both attempts' output. A FLAKY report is a bug to fix, not noise
-to ignore — timing-sensitive tests must not assume a quiet runner (loose
-wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)`
-negative-timing races).
-
-#### Subprocess-per-test-file isolation
-
-Every test file runs in a freshly-spawned Python subprocess via `run_tests_parallel.py`. This means module-level dicts/sets and
-ContextVars from one test file cannot leak into the next.
-
-#### Why the wrapper
-
-|                     | Without wrapper                             | With wrapper                              |
-| ------------------- | ------------------------------------------- | ----------------------------------------- |
-| Provider API keys   | Whatever is in your env (auto-detects pool) | All env vars except a specific few unset. |
-| HOME / `~/.hermes/` | Your real config+auth.json                  | Temp dir per test                         |
-| Timezone            | Local TZ (PDT etc.)                         | UTC                                       |
-| Locale              | Whatever is set                             | C.UTF-8                                   |
-
-### Where to place what tests
-
-The CI change classifier (`scripts/ci/classify_changes.py`) runs specific jobs based on what files changed. A Python test that asserts
-about the contents of `package.json`, `package-lock.json`, `.ts`/`.tsx`
-source, or any other JS-side artifact will not run on a PR that only touches
-those files. This means a regression can go green on a PR and red on `main` (where the
-classifier fails open and runs everything).
-
-Any test that reads or asserts about `package.json`,
-`package-lock.json`, `tsconfig.json`, `.ts`/`.tsx`/`.js`/`.mjs`/`.cjs`
-source files configuration belongs in the JS (vitest) test suite, not in `tests/*.py`.
+- **Flake policy:** a failing FILE is retried once in a fresh subprocess (`--file-retries`;
+  `HERMES_TEST_FILE_RETRIES=0` disables). Pass-on-retry is green but printed under `⚠ FLAKY`
+  with both outputs — a bug to fix, not noise. Timing tests must not assume a quiet runner:
+  wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)` races.
+- **Placement mirrors the source tree.** A test lives in `tests/<top-level source dir>/` (`tests/hermes_cli/`,
+  `tests/agent/`, `tests/hermes_state/`, `tests/gateway/relay/`, ...); installer/updater script tests
+  under `tests/scripts/{install,desktop_update}/`. Only tests of root-level modules (`batch_runner`,
+  `utils`, `hermes_constants`, packaging) sit directly in `tests/`. No issue numbers in filenames —
+  cite the issue in the module docstring (`test_89315_x.py` → `test_x.py`, "Regression for #89315").
+- **Placement (CI lanes):** `scripts/ci/classify_changes.py` picks jobs by changed files. A Python test
+  asserting about `package.json`, `package-lock.json`, `tsconfig.json`, or `.ts/.tsx/.js/
+  .mjs/.cjs` sources will not run on a JS-only PR (green on PR, red on `main` where the
+  classifier fails open). Such tests belong in the vitest suite, not `tests/*.py`.
+- **Tests must not write to `~/.hermes/`.** The autouse `_isolate_hermes_home` fixture in
+  `tests/conftest.py` redirects `HERMES_HOME`; never hardcode `~/.hermes/` in tests. Profile
+  tests also mock `Path.home()` so `_get_profiles_root()` / `_get_default_hermes_home()` stay
+  in the temp dir (pattern: `tests/hermes_cli/test_profiles.py`):
+  ```python
+  @pytest.fixture
+  def profile_env(tmp_path, monkeypatch):
+      home = tmp_path / ".hermes"; home.mkdir()
+      monkeypatch.setattr(Path, "home", lambda: tmp_path)
+      monkeypatch.setenv("HERMES_HOME", str(home))
+      return home
+  ```
+  Tests that `patch.object(Path, "home", ...)` must ALSO set `HERMES_HOME` — code reads the
+  env var, not `Path.home()/.hermes`.
 
 ### Don't fake the host OS
 
-Hermes supports Linux, macOS and native Windows, and plenty of its behaviour
-genuinely differs per host. Those differences are tested by running on the
-host, not by patching `sys.platform`.
+Behaviour that genuinely differs per host is tested ON that host with `@pytest.mark.linux_only`
+/ `macos_only` / `windows_only`, never by patching `sys.platform`. Host-independent things stay
+unmarked: pure functions that take the platform as data (`hidden_windows_child_options(opts,
+is_windows=True)`) and declaration/packaging invariants ("pyproject declares `tzdata` with a
+`sys_platform == 'win32'` marker"). Setting a module-level `IS_WINDOWS` flag and calling
+`windows_detach_flags()` IS a fake. The line: **if the test needs the interpreter to believe it
+is on another OS to pass, it belongs on that OS.** A test that walks several platforms in
+sequence is split — host-native arm on Linux, other arms as their own marked tests.
 
-```python
-@pytest.mark.linux_only
-@pytest.mark.macos_only
-@pytest.mark.windows_only
-```
+**Use the marker, never a bare `skipif`.** `scripts/ci/list_os_marked_tests.py` finds files for
+the macOS/Windows lanes by grepping the marker *name*, then filters with `-m <marker>`. A
+`skipif(sys.platform != "win32")` test skips on Linux AND is never imported on Windows — it runs
+nowhere, silently. A file-local alias (`windows_only = pytest.mark.skipif(...)`) is listed but
+`-m windows_only` deselects everything: green over zero coverage. Don't `pytest.skip()` non-host
+rows of a platform `@parametrize` — split into one marked test per OS.
 
-Things that are host-independent can stay unmarked:
-
-- **Pure functions that take a platform as data** —
-  `hidden_windows_child_options(opts, is_windows=True)` is input→output, not a
-  fake host. (Contrast: setting a module-level `IS_WINDOWS` flag and then
-  calling `windows_detach_flags()` *is* a fake.)
-- **Declaration/packaging invariants** — "pyproject declares `tzdata` with a
-  `sys_platform == 'win32'` marker" asserts about a file, not about runtime.
-
-The line: **if the test needs the interpreter to believe it is on another OS
-in order to pass, it belongs on that OS.**
-When one test body walks several platforms in sequence, split it.
-Keep the host-native arm on the Linux lane and move the other arm into its own marked test.
-
-**Live Windows process-topology E2E: the `wine2e` lane.** For claims about
-real Windows process behavior that mocks cannot reproduce (venv-holder
-scans, process-tree parentage, launcher/worker chains, detach semantics),
-there is an on-demand workflow `windows-venv-e2e.yml` that runs
-`tests/hermes_cli/test_venv_holder_windows_live.py` on a real
-`windows-latest` runner — spawning actual processes and driving the real
-detection code, no mocked psutil. It fires ONLY on pushes to `wine2e/**`
-branches (inert on PRs and main; costs nothing on normal work). The proven
-workflow: write probes that pin CORRECT behavior, push to a `wine2e/`
-branch to reproduce the bugs live on unfixed code, build the fix, iterate
-until the lane is green, then open the PR — the live receipt on the exact
-head is the Windows proof reviewers ask for. Extend the live suite when
-touching that subsystem; assert against the gateway ANCESTOR found by
-argv, not the direct parent (the venv shim makes every spawn a
-launcher/worker chain).
-
-**Use the marker, never a bare `skipif`.** `scripts/ci/list_os_marked_tests.py`
-decides which files the macOS/Windows lanes import by grepping for the marker
-*name*, and the lane then filters with `-m <marker>`. A test gated with
-`@pytest.mark.skipif(sys.platform != "win32")` therefore skips on Linux AND is
-never imported on the Windows lane — it runs on no host at all, silently. The
-same trap catches a file-local alias (`windows_only = pytest.mark.skipif(...)`):
-the grep matches the name, so the file *is* listed, but `-m windows_only`
-deselects every test in it and the lane reports green over zero coverage.
-Equally, don't `pytest.skip()` the non-host rows of a `@parametrize` over
-platforms — split it into one marked test per OS, or only the host's row ever
-executes.
+**Live Windows process-topology E2E (`wine2e` lane):** `windows-venv-e2e.yml` runs
+`tests/hermes_cli/test_venv_holder_windows_live.py` on a real `windows-latest` runner (real
+processes, no mocked psutil) ONLY on pushes to `wine2e/**` branches. Workflow: write probes
+pinning CORRECT behavior, push to `wine2e/` to reproduce live on unfixed code, fix, iterate to
+green, then open the PR with the live receipt. Extend it when touching that subsystem; assert
+against the gateway ANCESTOR found by argv, not the direct parent (the venv shim makes every
+spawn a launcher/worker chain).
 
 ### Don't write change-detector tests
 
-A test is a **change-detector** if it fails whenever data that is **expected
-to change** gets updated — model catalogs, config version numbers,
-enumeration counts, hardcoded lists of provider models. These tests add no
-behavioral coverage; they just guarantee that routine source updates break
-CI and cost engineering time to "fix."
-
-**Do not write:**
-
-```python
-# catalog snapshot — breaks every model release
-assert "gemini-2.5-pro" in _PROVIDER_MODELS["gemini"]
-assert "MiniMax-M2.7" in models
-
-# config version literal — breaks every schema bump
-assert DEFAULT_CONFIG["_config_version"] == 21
-
-# enumeration count — breaks every time a skill/provider is added
-assert len(_PROVIDER_MODELS["huggingface"]) == 8
-```
-
-**Do write:**
-
-```python
-# behavior: does the catalog plumbing work at all?
-assert "gemini" in _PROVIDER_MODELS
-assert len(_PROVIDER_MODELS["gemini"]) >= 1
-
-# behavior: does migration bump the user's version to current latest?
-assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
-
-# invariant: no plan-only model leaks into the legacy list
-assert not (set(moonshot_models) & coding_plan_only_models)
-
-# invariant: every model in the catalog has a context-length entry
-for m in _PROVIDER_MODELS["huggingface"]:
-    assert m.lower() in DEFAULT_CONTEXT_LENGTHS_LOWER
-```
-
-The rule: if the test reads like a snapshot of current data, delete it. If
-it reads like a contract about how two pieces of data must relate, keep it.
-When a PR adds a new provider/model and you want a test, make the test
-assert the relationship (e.g. "catalog entries all have context lengths"),
-not the specific names.
-
-Reviewers should reject new change-detector tests; authors should convert
-them into invariants before re-requesting review.
+A change-detector fails whenever data *expected to change* is updated — model catalogs,
+`_config_version`, enumeration counts, hardcoded model lists. It adds no coverage and taxes
+every routine update. Don't: `assert "gemini-2.5-pro" in _PROVIDER_MODELS["gemini"]`,
+`assert DEFAULT_CONFIG["_config_version"] == 21`, `assert len(models) == 8`. Do: `assert
+"gemini" in _PROVIDER_MODELS and len(_PROVIDER_MODELS["gemini"]) >= 1` (plumbing works);
+`assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]` (migration reaches
+latest); `assert not (set(moonshot_models) & coding_plan_only_models)` (no leak); every
+catalog model has a context-length entry (relationship). If it reads like a snapshot, delete
+it; if it reads like a contract between two pieces of data, keep it. Reviewers reject new
+change-detectors; authors convert them before re-review.
 
 ### Never read source code in tests
 
-A test that reads a source file's text is testing *the shape of the
-source code*, not its behavior. This is a hard antipattern, banned outright.
-Any test that reads a .py, .ts, .tsx, etc., file is suspect.
-
-**Why it's actively harmful, not just weak:**
-
-- It passes when the implementation is subtly broken (the regex matches a
-  call site that exists but is wired wrong) and fails when a correct
-  refactor changes formatting, variable names, or control flow with
-  identical runtime behavior. Both directions of failure are wrong.
-- It can't be run against a built/bundled/minified artifact, so it silently
-  stops testing anything the moment code moves, gets renamed, or a
-  dependency reformats it.
-- It actively blocks refactors: reviewers see "keeps a pattern intact" tests
-  fail during pure structural cleanup with no behavior change, and either
-  hand-wave the failure (dangerous) or waste time updating regexes that add
-  nothing (waste).
-- It gives false confidence. a green suite full of source-regex tests
-  looks like coverage but has never once executed the code path it claims
-  to guard.
-
-**Do not write:**
-
+A test that reads a `.py`/`.ts`/`.tsx` file's text tests the *shape of the source*, not
+behavior — banned outright. It passes when the implementation is subtly broken (regex matches
+a mis-wired call site) and fails on correct refactors; it can't run against bundled/minified
+artifacts; it blocks structural cleanup; it gives false confidence. Don't
+`fs.readFileSync('main.ts')` + `assert.match(source, /spawn\(...hiddenWindowsChildOptions/)`.
+Do extract the logic into a pure/DI-testable function and call it:
 ```ts
-const source = fs.readFileSync(path.join(__dirname, 'main.ts'), 'utf8')
-
-test('backend spawn hides the Windows console', () => {
-  assert.match(source, /spawn\(\s*backend\.command,\s*backend\.args[\s\S]{0,300}hiddenWindowsChildOptions/)
-})
-```
-
-**Do write — extract the logic into a small pure/DI-testable function and
-call it for real:**
-
-```ts
-// backend-spawn.ts
-export function hiddenWindowsChildOptions(options: SpawnOptionsLike = {}, isWindows = process.platform === 'win32') {
+export function hiddenWindowsChildOptions(options = {}, isWindows = process.platform === 'win32') {
   if (!isWindows || 'windowsHide' in options) return options
   return { ...options, windowsHide: true }
 }
-
-// backend-spawn.test.ts
-test('windowsHide defaults to true on Windows, is left alone elsewhere', () => {
-  assert.equal(hiddenWindowsChildOptions({}, true).windowsHide, true)
-  assert.equal(hiddenWindowsChildOptions({}, false).windowsHide, undefined)
-  assert.equal(hiddenWindowsChildOptions({ windowsHide: false }, true).windowsHide, false)
-})
 ```
-
-If the logic lives inline in a god-file (`main.ts`, `cli.py`,
-`gateway/run.py`) and extracting it feels disruptive: that's the actual
-signal to do the extraction, not to regex around it.
+If the logic lives inline in a god-file and extraction feels disruptive, that is the signal to
+extract, not to regex around it.

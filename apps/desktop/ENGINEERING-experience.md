@@ -22,4 +22,3 @@ trees to per-frame updates; coalesce pointer work; avoid reading layout right
 after writing style; and don't mount expensive content mid-gesture. Prove speed
 against realistic content — a fast empty demo proves nothing about a long
 transcript. If motion is masking latency, remove the motion, don't tune it.
-

@@ -1,31 +1,14 @@
-## Important Policies
+# Important Policies — current guidance
 
-### Prompt Caching Must Not Break
+This stable local entry point replaces the earlier extracted architecture snapshot.
+Root `AGENTS.md` still applies. Before matching work or review, read each applicable
+current guide below **in full**; multiple matches accumulate, including indirect
+effects. Do not treat this forwarding page as a substitute for its targets.
 
-Hermes-Agent ensures caching remains valid throughout a conversation. **Do NOT implement changes that would:**
-- Alter past context mid-conversation
-- Change toolsets mid-conversation
-- Reload memories or rebuild system prompts mid-conversation
+- Prompt caching and exact message-flow contracts: [agent/AGENTS.md](../../agent/AGENTS.md).
+- Cache-aware slash settings and deferred invalidation: [hermes_cli/AGENTS.md](../../hermes_cli/AGENTS.md).
+- Background notifications, admission receipts and durable delivery: [gateway/AGENTS.md](../../gateway/AGENTS.md).
 
-Cache-breaking forces dramatically higher costs. The ONLY time we alter context is during context compression.
-
-Slash commands that mutate system-prompt state (skills, tools, memory, etc.)
-must be **cache-aware**: default to deferred invalidation (change takes
-effect next session), with an opt-in `--now` flag for immediate
-invalidation. See `/skills install --now` for the canonical pattern.
-
-### Background Process Notifications (Gateway)
-
-When `terminal(background=true, notify=true)` is used, the gateway runs a watcher that
-detects process completion and triggers a new agent turn. Control verbosity of background process
-messages with `display.background_process_notifications`
-in config.yaml (or `HERMES_BACKGROUND_NOTIFICATIONS` env var):
-
-- `concise` — one-line status message on completion; failures append a short output tail (default)
-- `all` — running-output updates + final raw-output message
-- `result` — only the final raw-output completion message
-- `error` — only the final raw-output message when exit code != 0
-- `off` — no watcher messages at all
-
----
-
+Do not carry forward the former local `notify=true` example as a universal
+repository API contract: follow the current gateway guide and the callable schema
+for the execution surface in use. Preserve durable admission/retry semantics.

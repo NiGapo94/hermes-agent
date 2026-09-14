@@ -74,18 +74,14 @@ class TestBudgetExcludesReasoningDetailsEnvelope:
         )
 
     def test_codex_encrypted_content_is_opaque_to_local_estimates(self):
-        """Provider-priced ciphertext is not plaintext (upstream #104462)."""
+        """Ciphertext is priced by the provider's own count, never by its bytes (a native
+        compaction checkpoint alone is ~5M chars, #100611): the budget walk and the trigger
+        estimator both charge it ~0, so only real usage ever prices it (#104462)."""
         from agent.model_metadata import estimate_messages_tokens_rough
 
         base = {"role": "assistant", "content": "hi"}
-        loaded = dict(
-            base,
-            codex_reasoning_items=[{"encrypted_content": "e" * 20_000}],
-        )
-        assert (
-            _estimate_msg_budget_tokens(loaded) - _estimate_msg_budget_tokens(base)
-            < 50
-        )
+        loaded = dict(base, codex_reasoning_items=[{"type": "reasoning", "encrypted_content": "e" * 20_000}])
+        assert _estimate_msg_budget_tokens(loaded) - _estimate_msg_budget_tokens(base) < 50
         assert estimate_messages_tokens_rough([loaded]) - estimate_messages_tokens_rough([base]) < 50
 
 

@@ -1,6 +1,6 @@
 """Preflight lock-defer must not arm the insufficient-progress blocker.
 
-Companion to ``tests/run_agent/test_compression_lock_defer.py`` — pins the
+Companion to ``tests/agent/test_compression_lock_defer.py`` — pins the
 ``build_turn_context`` preflight loop's handling of a lock-contended
 compression no-op (#69870 lock-skip signal, consumer salvaged from #49874):
 
@@ -84,16 +84,19 @@ def test_preflight_timeout_is_exposed_as_terminal_outcome():
 
     def _timed_out_compress(messages, _system_message, **_kwargs):
         calls.append(1)
-        agent._last_context_compression_timed_out = True
+        from agent.conversation_compression import mark_context_compression_timed_out
+        mark_context_compression_timed_out(agent)
         return messages, "SYSTEM"
 
     agent._compress_context = _timed_out_compress
 
-    ctx = _build(agent, conversation_history=list(_HISTORY))
+    import pytest
+    from agent.turn_context import PreflightCompressionTimedOut
+
+    with pytest.raises(PreflightCompressionTimedOut):
+        _build(agent, conversation_history=list(_HISTORY))
 
     assert calls == [1]
-    assert ctx.preflight_compression_blocked is True
-    assert ctx.preflight_compression_timed_out is True
 
 
 
