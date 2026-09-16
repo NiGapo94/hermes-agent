@@ -216,3 +216,11 @@ def test_curator_prompt_consolidates_by_distilling():
     lower = CURATOR_REVIEW_PROMPT.lower()
     assert "distill" in lower, "curator must distill absorbed content, not file it"
     assert "verbatim" in lower and "per-incident" in lower, "curator must not copy siblings verbatim into references/"
+
+
+def test_curator_prompt_preserves_project_identity_anchors():
+    from agent.curator import CURATOR_REVIEW_PROMPT
+    lower = CURATOR_REVIEW_PROMPT.lower()
+    assert "absolute workspace paths" in lower
+    assert "preserve every such path exactly" in lower
+    assert "product-specific conventions skill" in lower

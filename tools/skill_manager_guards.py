@@ -5,6 +5,7 @@ so test patches keep working."""
 
 import contextvars as _ctxvars
 import logging
+import re
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -259,6 +260,65 @@ def _curator_consolidation_delete_guard(
         f"forwarding target is not permitted here — the deterministic inactivity prune handles "
         f"staleness archival separately. Keeping '{name}' active.",
         _fail_closed=True)
+
+
+_OPERATIONAL_ABSOLUTE_PATH_RE = re.compile(
+    r"(?<![:/A-Za-z0-9_])/(?:[A-Za-z0-9._~+-]+/)+[A-Za-z0-9._~+-]+"
+)
+
+
+def _operational_path_anchors(content: str) -> set[str]:
+    """Return exact Unix paths whose loss could redirect future work.
+
+    A slash command such as ``/new`` has no nested separator and is ignored.
+    URL path fragments are excluded by the negative look-behind for ``:`` and ``/``.
+    """
+    return set(_OPERATIONAL_ABSOLUTE_PATH_RE.findall(content or ""))
+
+
+def _curator_operational_anchor_guard(
+    name: str, skill_dir: Optional[Path], absorbed_into: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """Refuse autonomous consolidation that drops exact workspace path anchors.
+
+    Product roots and other absolute operational paths are identity, not prose. The
+    curator may consolidate such a skill only after the destination skill contains
+    every exact source anchor. Foreground user-directed deletes are outside this guard.
+    """
+    if (
+        not _is_background_review()
+        or skill_dir is None
+        or not isinstance(absorbed_into, str)
+        or not absorbed_into.strip()
+    ):
+        return None
+    try:
+        source_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        source_anchors = _operational_path_anchors(source_text)
+        if not source_anchors:
+            return None
+        from tools import skill_manager_tool as _smt
+        target = _smt._find_skill(absorbed_into.strip())
+        if not target:
+            return None  # _delete_skill emits the established missing-target error.
+        target_text = (target["path"] / "SKILL.md").read_text(encoding="utf-8")
+        missing = sorted(anchor for anchor in source_anchors if anchor not in target_text)
+    except (OSError, UnicodeError) as exc:
+        return _refusal(
+            f"Refusing background curator delete of skill '{name}': operational path anchors "
+            f"could not be verified ({exc}). Keeping '{name}' active.",
+            _fail_closed=True,
+        )
+    if not missing:
+        return None
+    return _refusal(
+        f"Refusing background curator delete of skill '{name}': destination skill "
+        f"'{absorbed_into.strip()}' does not preserve these exact operational path anchors: "
+        f"{', '.join(missing)}. Copy the anchors and their fail-closed usage rules into the "
+        f"destination, or keep the project-specific skill active.",
+        _fail_closed=True,
+        _missing_operational_anchors=missing,
+    )
 
 
 def _is_org_mirror(skill_path: Path) -> bool:

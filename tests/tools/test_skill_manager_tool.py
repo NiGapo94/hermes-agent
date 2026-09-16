@@ -1191,3 +1191,36 @@ class TestCuratorConsolidationDeleteGuard:
             assert allowed["success"] is True, allowed
 
         _reset_background_review_read_marks()
+
+    def test_consolidation_refuses_dropped_operational_path(self, tmp_path, monkeypatch):
+        canonical = "/srv/dainxforge/workspace/projects/Workflow"
+        with _curator_pass(tmp_path, monkeypatch=monkeypatch) as skills_root:
+            _create_curator_skill(
+                "workflow-source",
+                _skill_content("workflow-source") + f"\nUse only `{canonical}`.\n",
+            )
+            _create_curator_skill("generic-umbrella", _skill_content("generic-umbrella"))
+            result = _delete_skill("workflow-source", absorbed_into="generic-umbrella")
+
+        assert result["success"] is False
+        assert result.get("_fail_closed") is True
+        assert result.get("_missing_operational_anchors") == [canonical]
+        assert (skills_root / "workflow-source").exists()
+
+    def test_consolidation_allows_preserved_operational_path(self, tmp_path, monkeypatch):
+        canonical = "/srv/dainxforge/workspace/projects/Workflow"
+        with _curator_pass(tmp_path, monkeypatch=monkeypatch) as skills_root:
+            _create_curator_skill(
+                "workflow-source",
+                _skill_content("workflow-source") + f"\nUse only `{canonical}`.\n",
+            )
+            _create_curator_skill(
+                "workflow-umbrella",
+                _skill_content("workflow-umbrella") + f"\nFail closed unless using `{canonical}`.\n",
+            )
+            result = _delete_skill("workflow-source", absorbed_into="workflow-umbrella")
+
+        assert result["success"] is True, result
+        assert result.get("_archived") is True
+        assert not (skills_root / "workflow-source").exists()
+        assert (skills_root / ".archive" / "workflow-source").exists()

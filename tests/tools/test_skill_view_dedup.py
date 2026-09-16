@@ -31,11 +31,11 @@ def skills_home(tmp_path, monkeypatch):
     return home
 
 
-def _view(name, file_path=None, task="t-svd"):
+def _view(name, file_path=None, task="t-svd", session=None):
     args = {"name": name}
     if file_path:
         args["file_path"] = file_path
-    return json.loads(_skill_view_with_bump(args, task_id=task))
+    return json.loads(_skill_view_with_bump(args, task_id=task, session_id=session))
 
 
 class TestSkillViewDedup:
@@ -76,10 +76,28 @@ class TestSkillViewDedup:
         r = _view("demo-dedup-skill", task="task-B")
         assert "Step one" in r.get("content", "")
 
+    def test_same_session_dedups_across_gateway_turns(self, skills_home):
+        _view("demo-dedup-skill", task="turn-A", session="session-1")
+        r = _view("demo-dedup-skill", task="turn-B", session="session-1")
+        assert r.get("dedup") is True
+
+    def test_different_sessions_do_not_share_cache(self, skills_home):
+        _view("demo-dedup-skill", task="turn-A", session="session-A")
+        r = _view("demo-dedup-skill", task="turn-B", session="session-B")
+        assert "Step one" in r.get("content", "")
+
     def test_reset_returns_full_content(self, skills_home):
         _view("demo-dedup-skill")
         reset_skill_view_dedup("t-svd")
         r2 = _view("demo-dedup-skill")
+        assert "Step one" in r2.get("content", "")
+
+    def test_compression_resets_session_scoped_dedup(self, skills_home):
+        from agent.conversation_compression import _reset_read_dedup_caches
+
+        _view("demo-dedup-skill", task="turn-A", session="session-1")
+        _reset_read_dedup_caches("turn-A", session_id="session-1")
+        r2 = _view("demo-dedup-skill", task="turn-B", session="session-1")
         assert "Step one" in r2.get("content", "")
 
     def test_no_task_id_never_dedups(self, skills_home):

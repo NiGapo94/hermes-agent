@@ -49,7 +49,6 @@ from tools.terminal_tool_lifecycle import get_active_env
 from tools.thread_context import propagate_context_to_thread
 from tools.tool_result_storage import (
     maybe_persist_tool_result,
-    enforce_turn_budget,
     extract_persisted_path,
 )
 from tools.budget_config import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
@@ -103,6 +102,33 @@ def _budget_for_agent(agent) -> BudgetConfig:
         return budget_for_context_window(int(ctx) if ctx else None)
     except Exception:
         return DEFAULT_BUDGET
+
+
+def _cumulative_tool_result_threshold(agent, result: Any, budget: BudgetConfig) -> int | None:
+    """Force spillover before append when this result would exceed the true turn budget.
+
+    Tool batches are persisted incrementally, so mutating earlier messages after a later
+    batch would diverge memory from the durable transcript. Track already-appended inline
+    characters instead. Tiny results remain inline because a persisted preview would be
+    larger than the original.
+    """
+    if not isinstance(result, str) or len(result) <= budget.preview_size:
+        return None
+    used = max(0, int(getattr(agent, "_turn_inline_tool_result_chars", 0) or 0))
+    return 0 if used + len(result) > budget.turn_budget else None
+
+
+def _record_inline_tool_result_chars(agent, content: Any) -> None:
+    """Account for the exact textual payload appended to this turn's transcript."""
+    if isinstance(content, str):
+        size = len(content)
+    elif isinstance(content, list):
+        size = sum(len(part.get("text", "")) for part in content if isinstance(part, dict))
+    else:
+        size = len(str(content))
+    agent._turn_inline_tool_result_chars = (
+        max(0, int(getattr(agent, "_turn_inline_tool_result_chars", 0) or 0)) + size
+    )
 
 _MAX_TOOL_WORKERS = 8  # concurrent worker threads per batch
 _DEFAULT_IMAGE_PARALLEL_REQUESTS = 4
@@ -1010,12 +1036,14 @@ def _commit_tool_result(
 
     persisted_result = function_result
     if not _is_multimodal_tool_result(persisted_result):
+        cumulative_threshold = _cumulative_tool_result_threshold(agent, persisted_result, budget)
         persisted_result = maybe_persist_tool_result(
             content=persisted_result,
             tool_name=function_name,
             tool_use_id=tool_call_id,
             env=get_active_env(effective_task_id),
             config=budget,
+            threshold=cumulative_threshold,
         )
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
 
@@ -1030,6 +1058,7 @@ def _commit_tool_result(
     # Multimodal dicts become an OpenAI-style content list; text-only servers get a
     # string-safe fallback so a rejected image result never poisons history.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
+    _record_inline_tool_result_chars(agent, _tool_content)
     tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
     messages.append(tool_message)
     if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
@@ -1046,11 +1075,13 @@ def _commit_tool_result(
 
 
 def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tools: int, budget: BudgetConfig) -> None:
-    """Per-turn aggregate budget enforcement, then /steer injection — in that order, so the
-    steer marker is never truncated/discarded when enforcement replaces a result."""
+    """Apply /steer after all canonical tool results were append-only persisted.
+
+    Aggregate output budgeting happens in ``_commit_tool_result`` before each append;
+    rewriting already-flushed messages here would diverge memory from the session DB.
+    """
     if num_tools <= 0:
         return
-    enforce_turn_budget(messages[-num_tools:], env=get_active_env(effective_task_id), config=budget)
     agent._apply_pending_steer_to_tool_results(messages, num_tools)
 
 
@@ -1571,7 +1602,17 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
-    messages.append(make_tool_result_message(ref.name, parse_error, ref.call_id))
+    budget = _budget_for_agent(agent)
+    persisted_error = maybe_persist_tool_result(
+        content=parse_error,
+        tool_name=ref.name,
+        tool_use_id=ref.call_id,
+        env=get_active_env(ref.task_id),
+        config=budget,
+        threshold=_cumulative_tool_result_threshold(agent, parse_error, budget),
+    )
+    _record_inline_tool_result_chars(agent, persisted_error)
+    messages.append(make_tool_result_message(ref.name, persisted_error, ref.call_id))
     return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
 
 
