@@ -41,6 +41,16 @@ def _sattr(obj, name: str) -> str:
     return str(getattr(obj, name, "") or "")
 
 
+def _reset_force_and_title(raw_args: str) -> tuple[bool, str]:
+    """Parse an explicit reset override without changing ordinary titles."""
+    value = (raw_args or "").strip()
+    if value == "--force":
+        return True, ""
+    if value.startswith("--force "):
+        return True, value[len("--force "):].lstrip()
+    return False, value
+
+
 def _manual_compression_reply_lines(summary: dict, compressor, focus_topic) -> list[str]:
     """Manual /compress confirmation lines, surfacing summariser/aux-model failures.
     ``_last_compress_aborted`` = no usable summary, messages unchanged.  Provider exception text is
@@ -153,6 +163,14 @@ class GatewaySessionCommandsMixin:
         """Handle /new or /reset command."""
         source = event.source
         session_key = self._session_key_for_source(source)
+        force_reset, reset_title = _reset_force_and_title(event.get_command_args())
+        if not force_reset:
+            from tools.async_delegation import active_for_owner
+            active_delegations = active_for_owner(session_key=session_key)
+            if active_delegations:
+                return EphemeralReply(t(
+                    "gateway.reset.delegation_blocked", count=active_delegations,
+                ))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
@@ -193,7 +211,7 @@ class GatewaySessionCommandsMixin:
             new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
             default_header = t("gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
-        _title_arg = event.get_command_args().strip()
+        _title_arg = reset_title
         if _title_arg and self._session_db and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
         # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses

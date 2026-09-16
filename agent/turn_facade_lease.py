@@ -9,7 +9,9 @@ bodies run on per-handle workers), not per-turn threads.
 """
 import logging
 import os
+import sqlite3
 import threading
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -36,6 +38,7 @@ class DurableTurnLease:
         self.holder = holder
         self.stop = threading.Event()
         self.refresh_interval = float(getattr(agent, "_session_turn_lease_refresh_interval", 60.0))
+        self._last_refresh_success = time.monotonic()
         self._lock = threading.Lock()
         self.turn_active = False
         self.interrupt_message: Optional[str] = None
@@ -185,6 +188,7 @@ class DurableTurnLease:
             if self.db.refresh_session_turn_lease(
                 self._current_session_id(), self.holder, ttl_seconds=LEASE_TTL_SECONDS
             ):
+                self._last_refresh_success = time.monotonic()
                 return None
             if self.stop.is_set():
                 return False
@@ -192,9 +196,24 @@ class DurableTurnLease:
                 "Lost session turn lease while turn is active: %s", self._current_session_id()
             )
             self._interrupt_turn("Session turn lease lost; stopping to protect the transcript.")
-        except Exception:
+        except Exception as exc:
             if self.stop.is_set():
                 return False
+            # A bounded SQLite writer (VACUUM/checkpoint/session pruning) can outlive the DB
+            # busy timeout while this holder's already-persisted lease is still valid. Retrying
+            # is safe until another tick would approach TTL expiry. Only lock contention is
+            # tolerated; corruption, I/O errors and unknown failures still fail closed below.
+            detail = str(exc).lower()
+            transient_lock = isinstance(exc, sqlite3.OperationalError) and (
+                "database is locked" in detail or "database is busy" in detail
+            )
+            safe_retry_window = LEASE_TTL_SECONDS - max(self.refresh_interval, 5.0)
+            if transient_lock and time.monotonic() - self._last_refresh_success < safe_retry_window:
+                logger.warning(
+                    "Session turn lease refresh delayed by transient database lock; will retry: %s",
+                    self._current_session_id(),
+                )
+                return None
             logger.warning(
                 "Failed to refresh session turn lease: %s", self._current_session_id(), exc_info=True,
             )

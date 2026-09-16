@@ -262,6 +262,7 @@ gateway:
     failed:                "❌ Skills reload failed: {error}"
 
   reset:
+    delegation_blocked:    "⏳ Session reset paused: {count} delegated task(s) are still running or finalizing. Wait for them, stop them, or use /new --force to discard their results."
     header_default:        "✨ Session reset! Starting fresh."
     header_new:            "✨ New session started!"
     header_titled:         "✨ New session started: {title}"

@@ -247,6 +247,7 @@ gateway:
     failed:                "❌ Skill-Neuladen fehlgeschlagen: {error}"
 
   reset:
+    delegation_blocked:    "⏳ Sitzungsreset pausiert: {count} delegierte Aufgabe(n) laufen noch oder schließen gerade ab. Warte darauf, stoppe sie oder verwende /new --force, um ihre Ergebnisse zu verwerfen."
     header_default:        "✨ Sitzung zurückgesetzt! Neuanfang."
     header_new:            "✨ Neue Sitzung gestartet!"
     header_titled:         "✨ Neue Sitzung gestartet: {title}"

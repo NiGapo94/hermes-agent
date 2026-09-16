@@ -956,6 +956,19 @@ def interrupt_all(reason: str = "shutdown") -> int:
     return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
 
 
+def active_for_owner(
+    session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "",
+) -> int:
+    """Return live delegations owned by one conversation boundary.
+
+    Include finalizing records: resetting during that short window can still
+    discard the completion event before it reaches the parent session.
+    """
+    return len(_session_records(
+        _LIVE_STATES, session_key, origin_ui_session_id, parent_session_id,
+    ))
+
+
 def interrupt_for_session(
     session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", reason: str = "session_end",
 ) -> int:

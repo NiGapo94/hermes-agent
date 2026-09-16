@@ -324,6 +324,22 @@ class TestBuildSkillsSystemPrompt:
         # "search" should appear only once per category
         assert result.count("- search") == 1
 
+    def test_skill_selection_prefers_one_direct_match(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        skill_dir = tmp_path / "skills" / "tools" / "focused"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: focused\ndescription: Handles the exact task.\n---\n"
+        )
+
+        result = build_skills_system_prompt()
+
+        assert "smallest directly relevant skill" in result
+        assert "Prefer one primary skill" in result
+        assert "partial keyword match is not enough" in result
+        assert "Err on the side of loading" not in result
+        assert "even partially relevant" not in result
+
 
     def test_compact_categories_demote_nested_and_miss_cache_separately(
         self, monkeypatch, tmp_path

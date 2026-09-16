@@ -1,4 +1,5 @@
 """Unit tests for agent.turn_facade_lease (admission + lease bracket)."""
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -122,3 +123,40 @@ def test_interrupt_turn_only_while_active():
     assert calls == ["lost"] and lease.interrupt_message == "lost"
     lease.deactivate_after_liveness_abort()
     assert lease.stop.is_set() and lease.is_turn_active() is False
+
+
+def test_transient_locked_refresh_retries_while_persisted_lease_is_safe(monkeypatch):
+    class _LockedDb(_Db):
+        def refresh_session_turn_lease(self, session_id, holder, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+    agent = _agent(_LockedDb())
+    calls = []
+    agent.interrupt = lambda msg, **kw: calls.append(msg)
+    lease = DurableTurnLease(agent, agent._session_db, "s1", "h")
+    lease.turn_active = True
+    monkeypatch.setattr(
+        "agent.turn_facade_lease.time.monotonic", lambda: lease._last_refresh_success + 61
+    )
+
+    assert lease.refresh_tick() is None
+    assert calls == []
+
+
+def test_transient_locked_refresh_interrupts_before_lease_expiry(monkeypatch):
+    class _BusyDb(_Db):
+        def refresh_session_turn_lease(self, session_id, holder, **kwargs):
+            raise sqlite3.OperationalError("database is busy")
+
+    agent = _agent(_BusyDb())
+    calls = []
+    agent.interrupt = lambda msg, **kw: calls.append(msg)
+    lease = DurableTurnLease(agent, agent._session_db, "s1", "h")
+    lease.turn_active = True
+    monkeypatch.setattr(
+        "agent.turn_facade_lease.time.monotonic",
+        lambda: lease._last_refresh_success + LEASE_TTL_SECONDS,
+    )
+
+    assert lease.refresh_tick() is False
+    assert calls == ["Session turn lease could not be refreshed; stopping to protect the transcript."]

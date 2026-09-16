@@ -11,6 +11,7 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -22,6 +23,34 @@ from agent.thread_scoped_output import thread_scoped_silence
 logger = logging.getLogger(__name__)
 
 _BACKGROUND_REVIEW_CANCEL_TIMEOUT_SECONDS = 2.0
+
+# Automatic self-improvement must never turn a read-only foreground request into a
+# write after the user has already received the answer.  Messaging adapters prepend
+# topic skills to the first user message, so inspect only the tail where the actual
+# request lives.  Explicit /refine remains an attended, user-authorized write path.
+_READ_ONLY_REQUEST_PATTERNS = (
+    re.compile(r"\bread[- ]?only\b", re.IGNORECASE),
+    re.compile(r"\bno changes?\b", re.IGNORECASE),
+    re.compile(r"\bdo not (?:change|modify|edit|write)\b", re.IGNORECASE),
+    re.compile(r"\bwithout (?:any )?(?:changes?|writes?)\b", re.IGNORECASE),
+    re.compile(r"\bkeine (?:änderungen|aenderungen)\b", re.IGNORECASE),
+    re.compile(r"\bnichts (?:ändern|aendern|verändern|veraendern)\b", re.IGNORECASE),
+    re.compile(r"\bohne (?:änderungen|aenderungen|schreibzugriffe)\b", re.IGNORECASE),
+)
+_READ_ONLY_REQUEST_TAIL_CHARS = 4096
+
+
+def _latest_user_requests_read_only(messages: List[Dict]) -> bool:
+    """Return whether the latest user request explicitly forbids writes."""
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            return False
+        tail = content[-_READ_ONLY_REQUEST_TAIL_CHARS:]
+        return any(pattern.search(tail) for pattern in _READ_ONLY_REQUEST_PATTERNS)
+    return False
 
 
 class _BackgroundReviewRun:
@@ -367,13 +396,14 @@ _DO_NOT_CAPTURE_BLOCK = (
 )
 
 _SKILL_REVIEW_PROMPT = (
-    "Review the conversation above and update the skill library. Be ACTIVE — most sessions produce "
-    "at least one skill update, even if small. A pass that does nothing is a missed learning "
-    "opportunity, not a neutral outcome.\n\n"
+    "Review the conversation above for durable improvements to the skill library. Keep learning "
+    "active, but write only when the conversation established a reusable, high-confidence lesson. "
+    "Doing nothing is correct when there is no durable lesson. If the user requested read-only "
+    "analysis, no changes, or no writes, say 'Nothing to save.' and do not call any write tool.\n\n"
     "Target shape of the library: CLASS-LEVEL skills, each with a SKILL.md of always-on rules and a "
     "small `references/` set of topical depth. Not a flat list of narrow one-session skills, and "
-    "not an umbrella hoarding a references/ file per session. This shapes HOW you update, not "
-    "WHETHER you update.\n\n" + _LESSON_LAYER_BLOCK +
+    "not an umbrella hoarding a references/ file per session. This shapes HOW you update when an "
+    "update is warranted.\n\n" + _LESSON_LAYER_BLOCK +
     "Signals to look for (any one of these warrants action):\n"
     "  • User corrected your style, tone, format, legibility, or verbosity. Frustration signals "
     "like 'stop doing X', 'this is too verbose', 'don't format like this', 'why are you "
@@ -457,9 +487,10 @@ _COMBINED_REVIEW_PROMPT = (
     "**Memory**: who the user is. Did the user reveal persona, desires, preferences, personal "
     "details, or expectations about how you should behave? Save facts about the user and durable "
     "preferences with the memory tool.\n\n"
-    "**Skills**: how to do this class of task. Be ACTIVE — most sessions produce at least one "
-    "skill update. A pass that does nothing is a missed learning opportunity, not a neutral "
-    "outcome.\n\n"
+    "**Skills**: how to do this class of task. Keep learning active, but write only reusable, "
+    "high-confidence lessons. Doing nothing is correct when there is no durable lesson. If the "
+    "user requested read-only analysis, no changes, or no writes, do not call memory or skill "
+    "write tools; say 'Nothing to save.'\n\n"
     "Target shape of the skill library: CLASS-LEVEL skills with a SKILL.md of always-on rules and a "
     "small `references/` set of topical depth — not narrow one-session skills, and not an umbrella "
     "hoarding a references/ file per session.\n\n" + _LESSON_LAYER_BLOCK +
@@ -1165,6 +1196,10 @@ def _run_review_in_thread(
 
     See #84423.
     """
+    if not explicit and _latest_user_requests_read_only(messages_snapshot):
+        logger.info("Background review skipped: latest user request is explicitly read-only")
+        finish_background_review_run(agent, review_run)
+        return
     if review_run is not None and review_run.cancel_requested.is_set():
         finish_background_review_run(agent, review_run)
         return
