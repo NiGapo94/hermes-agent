@@ -1,8 +1,9 @@
 """skill_view repeat-view dedup registry: per-conversation cache of (skill name, file_path) ->
 (skill file mtime+size). A repeat view of an UNCHANGED file returns a short stub — the earlier
 tool result already carries the content verbatim. A task id is used as the legacy fallback
-when no durable session id is available. Cleared on context compression via
-``reset_skill_view_dedup()`` because the original content is summarized away.
+when no durable session id is available. Cleared via ``reset_skill_view_dedup()`` on context
+compression AND on a committed proactive tool-result prune, because both replace the original
+content with a one-line marker.
 """
 
 import json
