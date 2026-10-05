@@ -25,3 +25,15 @@ PUBLIC_API_PATHS: frozenset[str] = frozenset({
     # carries its own short-lived NAS-minted JWT (purpose=cron_fire), which the
     # handler verifies — the JWT, not this allowlist, is the security boundary.
     "/api/cron/fire"})
+
+# Desktop update checks happen before a user can authenticate. Keep this
+# narrowly scoped to immutable release reads; build/promotion and Service
+# Bridge operator routes remain authenticated.
+PUBLIC_API_PREFIXES: tuple[str, ...] = (
+    "/api/dainxforge-remote/updates/",
+    "/downloads/dainxforge-remote/",
+)
+
+
+def is_public_api_path(path: str) -> bool:
+    return path in PUBLIC_API_PATHS or any(path.startswith(prefix) for prefix in PUBLIC_API_PREFIXES)

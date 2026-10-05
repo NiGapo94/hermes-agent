@@ -20,11 +20,46 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from hermes_cli.web_deps import late
 
 router = APIRouter()
 _log = logging.getLogger(__name__)
+
+_RELEASE_ROOT = Path(
+    os.environ.get(
+        "DAINXFORGE_REMOTE_RELEASE_ROOT",
+        str(Path.home() / ".hermes" / "dainxforge-remote" / "releases"),
+    )
+)
+_RELEASE_CHANNELS = {"candidate", "stable"}
+
+
+def _release_file(channel: str, file_name: str) -> Path:
+    if channel not in _RELEASE_CHANNELS:
+        raise HTTPException(status_code=404, detail="Unknown release channel")
+    if Path(file_name).name != file_name:
+        raise HTTPException(status_code=400, detail="Invalid release file")
+    channel_root = (_RELEASE_ROOT / channel).resolve()
+    path = (channel_root / file_name).resolve()
+    if path != channel_root and channel_root not in path.parents:
+        raise HTTPException(status_code=400, detail="Invalid release file")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Release file not found")
+    return path
+
+
+@router.get("/api/dainxforge-remote/updates/{channel}/latest.json")
+async def update_manifest(channel: str):
+    return FileResponse(_release_file(channel, "latest.json"), media_type="application/json")
+
+
+@router.get("/downloads/dainxforge-remote/{channel}/{file_name}")
+async def release_download(channel: str, file_name: str):
+    path = _release_file(channel, file_name)
+    media_type = "application/vnd.microsoft.portable-executable" if path.suffix.lower() == ".exe" else None
+    return FileResponse(path, media_type=media_type, filename=path.name)
 
 from tools.file_tools import get_read_block_error
 
